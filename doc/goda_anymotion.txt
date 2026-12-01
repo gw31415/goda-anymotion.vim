@@ -140,6 +140,18 @@ g:goda_anymotion#labels
 		upper case letters A-Z.
 		Default: 'ASDFGHJKLQWERTYUIOPZXCVBNM'
 
+						*g:goda_anymotion#log*
+g:goda_anymotion#log
+		A file to append a debug log to, one JSON object per line:
+		each jump (its options), the items, each key and the query,
+		each match (the targets, the best five, the time taken), the
+		end (the position chosen), and an error with its throwpoint
+		and the last lines of |goda#log()|. The engine kasane writes
+		to |goda#log()| when it matches a query without the
+		dictionary. Default: "" (no log) >vim
+
+			let g:goda_anymotion#log = '/tmp/goda-anymotion.log'
+<
 g:goda_anymotion#config_dir			*g:goda_anymotion#config_dir*
 g:goda_anymotion#binary				*g:goda_anymotion#binary*
 		The configuration module and the binary of the goda engines;

@@ -15,6 +15,11 @@ function! goda_anymotion#jump(...) abort
   endif
   let opts = s:opts(a:0 ? a:1 : {})
   call s:highlight()
+  let L = function('goda_anymotion#internal#log#write')
+  let Ms = function('goda_anymotion#internal#log#ms')
+  call L('start', #{opts: opts, cmdheight: &cmdheight, mode: mode(1),
+        \ winid: win_getid(), buf: bufname(), cursor: getcurpos()[1:2],
+        \ version: has('nvim') ? matchstr(execute('version'), 'NVIM v\S\+') : v:version})
 
   let origin = #{winid: win_getid(), pos: getcurpos()}
   let state = #{query: '', targets: [], labels: {}, origin: origin}
@@ -28,15 +33,20 @@ function! goda_anymotion#jump(...) abort
     let &cmdheight = 1
   endif
   try
+    let t = reltime()
     let engine = goda_anymotion#internal#engine#new(opts.engine)
     let unit = opts.unit !=# '' ? opts.unit : engine.unit()
     let items = goda_anymotion#internal#collect#items(opts.winids, unit)
+    call L('items', #{unit: unit, count: len(items), ms: Ms(t)})
+    let t = reltime()
     call engine.begin(items, unit)
     let render = goda_anymotion#internal#render#open(opts.winids)
+    call L('begin', #{ms: Ms(t)})
     while v:true
       call goda_anymotion#internal#render#draw(render, state.targets)
       call s:prompt(state.query)
       let c = getcharstr()
+      call L('key', #{key: keytrans(c), query: state.query})
       if c ==# "\<Esc>" || c ==# "\<C-c>"
         break
       elseif c ==# "\<CR>" || c ==# "\<NL>"
@@ -61,13 +71,22 @@ function! goda_anymotion#jump(...) abort
         " Other special keys and control characters: ignored.
         continue
       endif
+      let t = reltime()
       let state.targets = s:update(engine, items, unit, state, opts.labels)
+      call L('match', #{query: state.query, targets: len(state.targets),
+            \ labelled: len(filter(copy(state.targets), 'v:val.label !=# ""')),
+            \ best: map(state.targets[:4], '#{lnum: v:val.lnum, col: v:val.col,'
+            \   . ' label: v:val.label, score: v:val.score}'),
+            \ ms: Ms(t)})
     endwhile
   catch /^Vim:Interrupt$/
     let chosen = {}
+    call L('interrupt', {})
   catch
     let chosen = {}
     let error = v:exception
+    call L('error', #{exception: v:exception, throwpoint: v:throwpoint,
+          \ goda: s:goda_log()})
   finally
     call s:cleanup(render)
     if &cmdheight != cmdheight
@@ -80,9 +99,29 @@ function! goda_anymotion#jump(...) abort
     return 0
   endif
   if empty(chosen)
+    call L('end', #{moved: 0, query: state.query, goda: s:goda_log()})
     return 0
   endif
-  return s:goto(chosen)
+  let moved = s:goto(chosen)
+  call L('end', #{moved: moved, query: state.query,
+        \ chosen: #{winid: chosen.winid, lnum: chosen.lnum, col: chosen.col,
+        \   label: chosen.label},
+        \ cursor: getcurpos()[1:2], cmdheight: &cmdheight,
+        \ goda: s:goda_log()})
+  return moved
+endfunction
+
+" The last lines of the stderr of the goda binary, if it is used (logged
+" only: not when there is no log).
+function! s:goda_log() abort
+  if !goda_anymotion#internal#log#enabled() || !exists('*goda#log')
+    return []
+  endif
+  try
+    return goda#log('anymotion')[-20:]
+  catch
+    return []
+  endtry
 endfunction
 
 " Build the binary of the goda engines from g:goda_anymotion#config_dir.

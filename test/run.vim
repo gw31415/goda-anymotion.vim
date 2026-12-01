@@ -182,6 +182,24 @@ function! s:test_cleanup() abort
   endif
 endfunction
 
+function! s:test_log() abort
+  call s:reset(s:text)
+  let g:goda_anymotion#log = tempname()
+  call s:jump("qux\<CR>")
+  let events = map(readfile(g:goda_anymotion#log), 'json_decode(v:val).event')
+  call s:check('events', events,
+        \ ['start', 'items', 'begin', 'key', 'match', 'key', 'match', 'key', 'match', 'key', 'end'])
+  let last = json_decode(readfile(g:goda_anymotion#log)[-1])
+  call s:check('end', [last.moved, last.query, last.cursor], [1, 'qux', [3, 8]])
+  call delete(g:goda_anymotion#log)
+  unlet g:goda_anymotion#log
+  " A file that cannot be written does not break the jump.
+  let g:goda_anymotion#log = '/nonexistent/dir/log'
+  call s:reset(s:text)
+  call s:check('unwritable', s:jump("qux\<CR>"), 1)
+  unlet g:goda_anymotion#log
+endfunction
+
 if has('nvim')
   function! s:test_cmdheight_zero() abort
     call s:reset(s:text)

@@ -1,6 +1,6 @@
 # goda-anymotion.vim 設計
 
-状態: 草案 (2026-12-01)。実装はまだない。
+状態: 確定 (2026-12-01)。10 章の未決事項のうち 17〜19 は決定済み。
 
 fuzzy-motion.vim の代わりになる、画面に見えている任意の位置へ飛ぶプラグイン。
 小文字で絞り込み、大文字のラベルで移動する操作は fuzzy-motion.vim と同じにし、
@@ -16,7 +16,7 @@ MVP に入れるもの:
   (依頼文の「fuzzymatchpos」はこの関数のこととして扱う)。goda のプラグイン
   バイナリに組み込んだエンジン(goda-kasane)も使える
 - Vim と Neovim の両対応
-- 既定のキーマップなし。`<Plug>` マッピングと関数だけを用意する
+- 既定のキーマップも Ex コマンドも置かない。入口は autoload 関数だけ
 
 MVP に入れないもの(後で足せるように API の形だけ考えておく):
 
@@ -106,17 +106,16 @@ call goda_anymotion#engine#register('mine', #{
       \ })
 ```
 
-`<Plug>` マッピング(キーには割り当てない):
+キーへの割り当ては利用者が書く:
 
 ```vim
-nnoremap <Plug>(goda-anymotion-jump) <Cmd>call goda_anymotion#jump()<CR>
-" 利用者の vimrc で:
-nmap s <Plug>(goda-anymotion-jump)
+nnoremap s <Cmd>call goda_anymotion#jump()<CR>
 ```
 
-`plugin/goda_anymotion.vim` は `<Plug>` の定義とハイライトの既定値
-(`default link`)だけを持ち、それ以外は autoload に置いて起動時間を使わない。
-`:FuzzyMotion` のような Ex コマンドを置くかは未決(10 章)。
+**Ex コマンド、`<Plug>` マッピング、`plugin/` スクリプトは置かない(決定)。**
+すべて autoload に置き、最初の呼び出しで読み込む。ハイライトの既定値
+(`default link`)も最初の呼び出しで定義し、同時に `ColorScheme` の autocmd を
+登録する。
 
 ### 4.2 Lua (Neovim)
 
@@ -142,7 +141,6 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 | `labels` | `'ASDFGHJKLQWERTYUIOPZXCVBNM'` | ラベル文字。大文字のみ許す(5.4) |
 | `unit` | エンジンの既定 | `'word'` か `'line'`(5.1) |
 | `word_patterns` | fuzzy-motion と同等 | `unit: 'word'` のときの単語の正規表現(Vim 正規表現) |
-| `auto_jump` | `v:false` | 候補が 1 つになったら即移動 |
 | `min_query` | `1` | これより短いクエリではラベルを出さない |
 | `sort` | `'score'` | ラベル順。`'score'` か `'distance'`(カーソルからの距離) |
 | `jumplist` | `v:true` | 移動前に jumplist に積む |
@@ -210,9 +208,11 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
   (smartcase は使えない)。`matchfuzzypos()` は元々区別しない。
   kasane には小文字化したクエリを渡す。
 - `labels` に小文字や数字を入れることは禁止する(setup 時にエラー)。
-- CapsLock や、Shift を使わない配列の利用者には不便。後で
-  「ラベル用の前置キー(例: `;`)を押すと次の 1 文字をラベルとして読む」
-  モードを検討できる(10 章)。
+- ラベル用の前置キーは用意しない(決定)。小文字で絞り大文字で選ぶ設計
+  そのものが役割の切り替えなので、前置キーは要らない。
+- 候補が 1 つになっても自動では移動しない(決定)。打ち続けた文字が
+  通常モードのコマンドとして漏れる事故を避けるため。`<CR>` か
+  ラベルで移動する。
 
 ### 5.5 描画
 
@@ -452,7 +452,6 @@ autoload/goda_anymotion/label.vim      ラベル付け
 autoload/goda_anymotion/engine.vim     エンジン登録, builtin, goda
 autoload/goda_anymotion/render/nvim.vim
 autoload/goda_anymotion/render/vim.vim
-plugin/goda_anymotion.vim              <Plug> とハイライトの既定値のみ
 lua/goda_anymotion.lua                 Neovim 用ラッパー
 doc/goda_anymotion.txt
 go.mod                                 module github.com/gw31415/goda-anymotion.vim
@@ -509,14 +508,9 @@ docs/design.md                         この文書
 16. **IME と `'langmap'`**: `getcharstr()` のループ中は IME の変換も
     `'langmap'` も効かない。日本語はローマ字で打ってエンジン(kasane)に
     読ませる前提にする。この前提で困らないか。
-17. **Ex コマンドの有無**: fuzzy-motion の `:FuzzyMotion` に当たる
-    `:GodaAnymotion` を置くか。キーマップを置かない方針と矛盾はしないが、
-    leap/flash は置いていない。
-18. **ラベルを押すための前置キー**: CapsLock や Shift を避けたい人向けに、
-    前置キーの後の 1 文字をラベルとして読むモード(5.4)。
-19. **自動ジャンプの既定値**: fuzzy-motion は `auto_jump` 既定オフ。
-    1 候補での即移動は便利だが、打ち続けた文字が通常モードのコマンドとして
-    漏れる事故がある(leap も既定では安全なラベルだけで自動移動する)。
+17. ~~Ex コマンドの有無~~ → **置かない。autoload 関数のみ**(決定)。
+18. ~~ラベルの前置キー~~ → **置かない**。小文字/大文字の設計で足りる(決定)。
+19. ~~自動ジャンプ~~ → **しない**。オプションも設けない(決定)。
 20. **プロンプトの表示**: コマンドラインに出すか、カーソル位置に
     フローティングで出すか。`cmdheight=0` の Neovim ではコマンドラインが
     見えない。

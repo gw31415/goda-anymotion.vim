@@ -14,7 +14,7 @@ MVP に入れるもの:
 - 通常モードからのジャンプ 1 つ。対象は見えているウィンドウ (分割を含む)
 - 小文字・数字・記号でクエリを打って絞り、大文字のラベルで移動する
 - エンジンの差し替え。エンジンは関数 (既定は `matchfuzzypos()`) か、
-  goda のバイナリに組み込んだもの (goda-kasane など) のどちらか
+  goda のバイナリに組み込んだもの (kasane/go など) のどちらか
 - Vim と Neovim の両対応
 
 MVP に入れないもの:
@@ -45,7 +45,7 @@ MVP に入れないもの:
   ビルドして起動する流れをまとめたもの。goda-cmp.vim と同じ形で、
   `g:goda_anymotion#config_dir`、`g:goda_anymotion#binary`、
   `goda_anymotion#build()` を使う。
-- goda-kasane は kasane を cgo で静的リンクした Go パッケージ。一致位置は
+- kasane/go (kasane の Go バインディング) は kasane を cgo で静的リンクした Go パッケージ。一致位置は
   バイト範囲で返す。対応は linux/amd64、linux/arm64、darwin/arm64。
 - `matchfuzzypos()` は Vim 8.2.1665 以降と Neovim の両方にある。一致位置は
   文字インデックスで返す。クエリの空白は語の区切りとして扱い、各語を
@@ -74,7 +74,7 @@ MVP に入れないもの:
 ┌────────────────────────────────▼─────────────────────┐
 │ 利用者の設定モジュールからビルドしたバイナリ          │
 │   anymotion.Plugin(engines)  ← このリポジトリの Go   │
-│     └ "kasane": engine/kasane (goda-kasane, cgo)     │
+│     └ "<name>": 利用者が登録したエンジン             │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -147,12 +147,12 @@ Neovim の Lua からは `vim.fn['goda_anymotion#jump']()` で呼ぶ。Lua 用�
   ので、Lua 関数のエンジンは `jump()` の `engine` 引数で渡す。
 
 ```vim
-let g:goda_anymotion#engine = 'goda:kasane'
+let g:goda_anymotion#engine = 'goda:myengine'
 let g:goda_anymotion#labels = 'ASDFGHJKL'
 ```
 
 ```lua
-vim.g['goda_anymotion#engine'] = 'goda:kasane'
+vim.g['goda_anymotion#engine'] = 'goda:myengine'
 vim.keymap.set('n', 's', function()
   vim.fn['goda_anymotion#jump']({ engine = my_lua_engine })
 end)
@@ -217,7 +217,7 @@ end)
      既定はこちら。切り出しのパターンは内部の定数で、MVP では設定にしない。
      設定にするなら `'iskeyword'` と同じくバッファごとの値であるべきなので、
      必要になったときに改めて考える。
-   - `'line'`: 1 行 1 項目。kasane のように一致範囲を正しく返すエンジン
+   - `'line'`: 1 行 1 項目。一致範囲を正しく返すエンジン
      向け。一致した文字の並びの先頭が、それぞれジャンプ先になる。
 6. 項目は `#{text, ...}` の辞書。エンジンが読むのは `text` だけ。
 
@@ -241,7 +241,7 @@ end)
 - `<C-c>` の割り込みも含め、どの終わり方でも描画を消し、プロンプトを
   片付ける。
 - `'langmap'`、`'keymap'`、IME はループの中では効かない。日本語は
-  ローマ字で打ち、エンジン (kasane) に読ませる前提にする。
+  ローマ字で打ち、エンジンに読ませる前提にする。
 
 ### 5.3 並べ方とラベル
 
@@ -328,17 +328,13 @@ package main
 
 import (
 	"github.com/Shougo/goda.vim/host"
-	gk "github.com/gw31415/goda-kasane"
 
 	"github.com/gw31415/goda-anymotion.vim/anymotion"
-	"github.com/gw31415/goda-anymotion.vim/engine/kasane"
 )
 
 func main() {
 	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
-		"kasane": kasane.New(gk.Options{
-			// Expander: gk.Migemo, Dictionary: "/path/to/dict",
-		}),
+		// "myengine": myengine.New(...),
 	}))
 }
 ```
@@ -393,11 +389,14 @@ func Plugin(engines map[string]Engine) sdk.Plugin // goda.vim のプラグイン
   引き直す。
 - 改訂 1 の `status` は Vim 側から呼んでいなかったので削った。
   `goda#configured#new()` には `status: v:false` を渡す。
-- 位置の変換はアダプタの責任。kasane アダプタは、kasane が返すバイト範囲を
-  ここで文字インデックスの列に直す。順位 (`Tier`、次に `Cost`。どちらも
-  小さいほどよい) は、符号を反転してスコアにする。
-- kasane アダプタは別の Go モジュール (`engine/kasane`) にする。本体の
-  `anymotion` パッケージを純 Go に保ち、cgo を必須にしないため。
+- 位置の変換はアダプタの責任。バイト範囲を返すエンジンは
+  `anymotion.RunePositions()` で文字インデックスの列に直す。
+- エンジンは `engines/<name>` に、本体と同じ Go モジュールのパッケージとして
+  置く (改訂 3)。`anymotion` パッケージはどのエンジンも知らず、純 Go のまま。
+  同じモジュールなので、goda の workspace が拾うインストール済みの本体と
+  エンジンの版が必ず揃う (別モジュールにすると、入れ子のモジュールは
+  workspace に拾われず、go.mod の固定版と組まれて版ずれが起きる)。cgo の
+  エンジンも、import しない利用者にはビルドされない。
 
 **goda エンジンの注意**
 
@@ -426,9 +425,10 @@ autoload/goda_anymotion/internal/*.vim     内部 (候補, ラベル, 描画, �
 doc/goda_anymotion.txt                     ヘルプ (関数・変数・ハイライトにタグ)
 go.mod                                     module github.com/gw31415/goda-anymotion.vim
 anymotion/                                 Go: Engine, Session, Plugin
-engine/kasane/                             Go: kasane アダプタ (別モジュール, cgo)
-config/                                    設定モジュールのひな形 (別モジュール)
+engines/<name>/                            Go: 本体と同じモジュールのエンジン (例 engines/kasane, cgo)
+config/                                    設定モジュールのひな形 (別モジュール、エンジン未登録)
 test/                                      Vim と Neovim の e2e
+test/goda/                                 テスト用のバイナリ (純 Go のエンジン goda:substr)
 docs/design.md                             この文書
 ```
 
@@ -443,9 +443,9 @@ docs/design.md                             この文書
   2 件を含む) が通った。改訂 1 のテストは関数の一覧の取り方を誤っていて、
   1 件も実行されていなかった。
 - Go の `anymotion` パッケージは、ハンドラを直接呼んで単体テストする。
-- kasane アダプタは、変換の単体テストと実際の kasane でのテストを持つ。
-- goda:kasane の e2e: バイナリをビルドし、`g:goda_anymotion#binary` で
-  指して、ローマ字でかなに飛べることを確かめる。
+- goda エンジンの e2e: `test/goda` のバイナリ (純 Go のエンジン
+  `goda:substr`) をビルドし、`g:goda_anymotion#binary` で指して確かめる
+  (改訂 3。それまでは kasane のアダプタで確かめていた)。
 - ヘルプは `:helptags` が通ることを確かめる。
 
 ## 10. 決定事項と未決事項

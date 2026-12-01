@@ -60,8 +60,7 @@ kasane はバイナリに直接リンクされるので kasane 用の別プロ�
 │   4. jump      win_gotoid() + cursor()               │
 │                                                      │
 │ エンジン層 (共通インターフェース)                     │
-│   ├ builtin:matchfuzzypos   Vim script のみ          │
-│   ├ Funcref / Lua 関数      利用者が書く             │
+│   ├ Funcref / Lua 関数      既定は matchfuzzypos     │
 │   └ goda:<name>             goda#request() 経由      │
 └────────────────────────────────┬─────────────────────┘
                                  │ goda (JSON / msgpack-rpc)
@@ -74,8 +73,11 @@ kasane はバイナリに直接リンクされるので kasane 用の別プロ�
 
 方針:
 
-- **コアは Vim script で書く。** 既定エンジンの利用者に Go も goda.vim も
-  要求しないため。goda.vim は goda エンジンを使うときだけ必要になる。
+- **goda.vim を前提にする(決定)。** goda.vim は必須の依存で、goda が
+  使えない場合(未インストール、未ビルド、非対応 OS)への代替は用意しない。
+- **入力ループと描画は Vim script で書く。** キーを読むことと画面に描くことは
+  どちらにしてもエディタ側の仕事で、Go に置くとキーごとの往復が増えるだけ
+  なので。既定の `matchfuzzypos()` もエディタ内で完結し、バイナリを起動しない。
 - 描画だけはエディタごとに分ける(Neovim は extmark、Vim は popup)。
 - Neovim 向けに Lua の薄いラッパーを置き、Lua 関数をエンジンとして渡せる
   ようにする。
@@ -91,7 +93,7 @@ kasane はバイナリに直接リンクされるので kasane 用の別プロ�
 ```vim
 " 既定値の設定(何度呼んでもよい。後の呼び出しが上書き)
 call goda_anymotion#setup(#{
-      \ engine: 'builtin:matchfuzzypos',
+      \ engine: function('matchfuzzypos'),
       \ labels: 'ASDFGHJKLQWERTYUIOPZXCVBNM',
       \ })
 
@@ -136,7 +138,7 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 
 | キー | 既定値 | 意味 |
 |---|---|---|
-| `engine` | `'builtin:matchfuzzypos'` | エンジン名、Funcref、Lua 関数、またはエンジン辞書 |
+| `engine` | `function('matchfuzzypos')` | Funcref、Lua 関数、エンジン辞書、登録名、`'goda:<name>'` |
 | `windows` | `'visible'` | `'visible'`: 現在のタブページの通常ウィンドウ全部。`'current'`: 現在のウィンドウのみ |
 | `labels` | `'ASDFGHJKLQWERTYUIOPZXCVBNM'` | ラベル文字。大文字のみ許す(5.4) |
 | `unit` | エンジンの既定 | `'word'` か `'line'`(5.1) |
@@ -312,14 +314,15 @@ scores    : list<number>       大きいほどよい
 `begin` が値を返したら `ctx.session` に入れて以後の `match` に渡す。
 goda エンジンはこれでセッション ID を受け渡す。
 
-### 6.2 組み込み: `builtin:matchfuzzypos`
+### 6.2 既定: `function('matchfuzzypos')`
 
-```vim
-return matchfuzzypos(a:items, a:query, #{key: 'text'})
-```
+エンジンの種類は「関数」と「goda」の 2 つだけにする(決定)。組み込み
+エンジンという種類は作らない。`matchfuzzypos()` は Vim の関数なので、
+関数エンジンの既定値として `function('matchfuzzypos')` をそのまま使う。
 
-インターフェースが `matchfuzzypos()` そのものなので、変換は要らない。
-依存なし、Vim/Neovim 共通。
+そのためにコアは `ctx` に `key: 'text'` を入れて渡す。`matchfuzzypos()` は
+第 3 引数の辞書の `key` を読み、知らないキー (`unit` など) は無視するので、
+変換なしでエンジンになる。
 
 ### 6.3 Vim script / Lua 関数
 
@@ -429,9 +432,8 @@ call goda_anymotion#setup(#{engine: 'goda:kasane'})
 - 初回の自動ビルドは cgo 込みで時間がかかる。ジャンプを押した瞬間に
   ビルドが走って固まらないよう、README では `hook_post_update` で
   `goda_anymotion#build()` を呼ぶ設定を勧める。
-- バイナリが無い・起動に失敗した・`g:goda#request_timeout` を超えた、の
-  いずれでも、エラーを 1 回表示して `builtin:matchfuzzypos` に切り替えて
-  そのジャンプを続ける(`fallback_engine` オプション)。
+- バイナリが無い・起動に失敗した・タイムアウトした場合は、goda.vim の
+  エラーをそのまま出してジャンプを中止する。代替エンジンには切り替えない(決定)。
 - kasane の非対応プラットフォーム(Windows, Intel Mac)では kasane アダプタが
   ビルドできない。設定モジュール側でビルドタグを分けるか、利用者が
   その環境では goda エンジンを使わない。
@@ -456,7 +458,8 @@ call goda_anymotion#setup(#{engine: 'goda:kasane'})
 autoload/goda_anymotion.vim            jump(), setup(), 入力ループ
 autoload/goda_anymotion/collect.vim    候補の収集
 autoload/goda_anymotion/label.vim      ラベル付け
-autoload/goda_anymotion/engine.vim     エンジン登録, builtin, goda
+autoload/goda_anymotion/engine.vim     エンジン登録
+autoload/goda_anymotion/engine/goda.vim  goda エンジン
 autoload/goda_anymotion/render/nvim.vim
 autoload/goda_anymotion/render/vim.vim
 lua/goda_anymotion.lua                 Neovim 用ラッパー
@@ -477,7 +480,7 @@ docs/design.md                         この文書
 - Go 部分: `anymotion` は goda.vim の jsonl トランスポートで単体テスト。
   kasane アダプタは goda-kasane のテストと同じく 3 プラットフォームの CI。
 - 性能: 縦分割 4 枚 × 60 行程度の画面で、1 キーあたりの照合と描画が
-  16 ms 以内を目安に測る(builtin と goda:kasane の両方)。
+  16 ms 以内を目安に測る(matchfuzzypos と goda:kasane の両方)。
 
 ## 10. 追加で検討すべき点(「他に考慮事項は?」への回答)
 
@@ -499,8 +502,7 @@ docs/design.md                         この文書
 9. **ハイライトの設定**: `default link` とカラースキーム変更への追従(5.5)。
 10. **goda エンジンの通信コスト**: kasane 自体は同じバイナリ内だが、エディタ
     との 1 キー 1 往復は残る。候補は開始時に 1 回だけ送る(2 章, 6.4)。
-11. **goda が使えないときの代替**: 未ビルド・タイムアウト・非対応 OS では
-    builtin に切り替え(6.4)。
+11. **goda が使えないとき**: 考慮しない。goda.vim を前提とする(決定。3 章)。
 12. **cgo を既定の利用者に押し付けない**: kasane アダプタは別モジュール(6.4)。
 13. **Migemo 辞書の置き場所**: 設定モジュールで辞書パスを渡す。辞書の
     同梱・取得方法は別の作業で決める(このプロジェクトの次の作業)。
@@ -525,12 +527,12 @@ docs/design.md                         この文書
 21. **特殊なウィンドウ**: quickfix、help、端末、ファイラなどを対象に
     含めるか(既定は含め、floating と端末実行中だけ除く案)。
 22. **巨大な画面での性能**: 縦長モニタで多数分割した場合の候補数。
-    `builtin` は数千項目なら問題ない見込みだが、goda では `begin` の
+    `matchfuzzypos()` は数千項目なら問題ない見込みだが、goda では `begin` の
     転送量が増える。
 
 ## 11. 実装の順番(案)
 
-1. collect + builtin エンジン + Neovim 描画 + 入力ループ(現在のウィンドウ)
+1. collect + matchfuzzypos + Neovim 描画 + 入力ループ(現在のウィンドウ)
 2. 全ウィンドウ対応と jump、jumplist
 3. Vim の popup 描画
 4. ラベルの安定化

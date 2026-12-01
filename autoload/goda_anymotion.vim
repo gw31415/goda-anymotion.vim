@@ -21,6 +21,12 @@ function! goda_anymotion#jump(...) abort
   let render = {}
   let chosen = {}
   let error = ''
+  " The prompt is echoed: with 'cmdheight' 0 (Neovim), each echo would ask
+  " for hit-enter.
+  let cmdheight = &cmdheight
+  if cmdheight == 0
+    let &cmdheight = 1
+  endif
   try
     let engine = goda_anymotion#internal#engine#new(opts.engine)
     let unit = opts.unit !=# '' ? opts.unit : engine.unit()
@@ -64,6 +70,9 @@ function! goda_anymotion#jump(...) abort
     let error = v:exception
   finally
     call s:cleanup(render)
+    if &cmdheight != cmdheight
+      let &cmdheight = cmdheight
+    endif
   endtry
 
   if error !=# ''

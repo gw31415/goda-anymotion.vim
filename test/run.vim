@@ -182,6 +182,23 @@ function! s:test_cleanup() abort
   endif
 endfunction
 
+if has('nvim')
+  function! s:test_cmdheight_zero() abort
+    call s:reset(s:text)
+    set cmdheight=0
+    let s:heights = []
+    function! s:recording(items, query, opts) abort
+      call add(s:heights, &cmdheight)
+      return matchfuzzypos(a:items, a:query, a:opts)
+    endfunction
+    call s:jump("qux\<CR>", #{engine: function('s:recording')})
+    call s:check('while jumping', s:heights, [1, 1, 1])
+    call s:check('restored', &cmdheight, 0)
+    call s:check('cmdheight 0', getpos('.')[1:2], [3, 8])
+    set cmdheight=1
+  endfunction
+endif
+
 " With $GODA_ANYMOTION_GODA (goda.vim) and $GODA_ANYMOTION_BIN (a binary built
 " from config/), the engine goda:kasane.
 if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''

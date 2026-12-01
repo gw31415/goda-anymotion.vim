@@ -20,6 +20,7 @@ TROUBLESHOOTING			|goda_anymotion-troubleshooting|
 
 ==============================================================================
 INTRODUCTION					*goda_anymotion-introduction*
+                       *goda-anymotion* *goda-anymotion.vim* *goda_anymotion*
 
 goda-anymotion.vim moves the cursor to a word seen on the screen, in any
 window of the tab page. Type lower case letters to narrow the words down;

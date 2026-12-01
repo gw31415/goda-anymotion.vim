@@ -28,14 +28,17 @@ func TestRunePositions(t *testing.T) {
 }
 
 // prefix matches the items starting with the query.
-type prefix struct{ closed int }
+type prefix struct{ begun, closed int }
 
 type prefixSession struct {
 	e     *prefix
 	items []Item
 }
 
-func (e *prefix) Begin(ctx context.Context, items []Item, opts Options) (Session, error) {
+func (e *prefix) Unit() string { return "word" }
+
+func (e *prefix) Begin(ctx context.Context, items []Item, unit string) (Session, error) {
+	e.begun++
 	return &prefixSession{e, items}, nil
 }
 
@@ -60,20 +63,28 @@ func TestPlugin(t *testing.T) {
 	e := &prefix{}
 	p := Plugin(map[string]Engine{"prefix": e})
 	h := p.Handlers()
+	if v, ok := p.(interface{ ScriptVersion() int }); !ok || v.ScriptVersion() != ScriptVersion {
+		t.Fatal("not a ScriptVersioner")
+	}
 
-	if st, err := h["status"](ctx, nil, nil); err != nil || st != "" {
-		t.Fatalf("status = %v, %v", st, err)
+	if u, err := h["unit"](ctx, nil, []any{"prefix"}); err != nil || u != "word" {
+		t.Fatalf("unit = %v, %v", u, err)
 	}
-	if _, err := h["begin"](ctx, nil, []any{"nope", []any{}, map[string]any{}}); err == nil ||
-		!strings.Contains(err.Error(), "it has: prefix") {
-		t.Fatalf("begin of an unknown engine: %v", err)
+	for m, args := range map[string][]any{
+		"unit":  {"nope"},
+		"begin": {"nope", []any{}, "word"},
+	} {
+		if _, err := h[m](ctx, nil, args); err == nil || !strings.Contains(err.Error(), "it has: prefix") {
+			t.Fatalf("%s of an unknown engine: %v", m, err)
+		}
 	}
-	sid, err := h["begin"](ctx, nil, []any{"prefix", []any{"foo", "bar", "foobar"},
-		map[string]any{"unit": "word", "opts": map[string]any{}}})
-	if err != nil {
+	if _, err := h["match"](ctx, nil, []any{"prefix", "foo"}); err == nil {
+		t.Fatal("match before begin: no error")
+	}
+	if _, err := h["begin"](ctx, nil, []any{"prefix", []any{"foo", "bar", "foobar"}, "word"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := h["match"](ctx, nil, []any{sid, "foo"})
+	got, err := h["match"](ctx, nil, []any{"prefix", "foo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,14 +96,14 @@ func TestPlugin(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("match = %#v, want %#v", got, want)
 	}
-	if _, err := h["end"](ctx, nil, []any{sid}); err != nil || e.closed != 1 {
-		t.Fatalf("end: %v, closed %d", err, e.closed)
+	// The next begin closes the session of the previous jump.
+	if _, err := h["begin"](ctx, nil, []any{"prefix", []any{"x"}, "word"}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := h["match"](ctx, nil, []any{sid, "foo"}); err == nil {
-		t.Fatal("match after end: no error")
+	if e.begun != 2 || e.closed != 1 {
+		t.Fatalf("begun %d, closed %d", e.begun, e.closed)
 	}
-
-	if st, _ := Plugin(nil).Handlers()["status"](ctx, nil, nil); st == "" {
-		t.Fatal("status of a plugin without engines is empty")
+	if err := p.(interface{ Close(context.Context) error }).Close(ctx); err != nil || e.closed != 2 {
+		t.Fatalf("Close: %v, closed %d", err, e.closed)
 	}
 }

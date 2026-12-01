@@ -79,7 +79,7 @@ function! s:test_other_window() abort
   execute "normal! \<C-o>"
   call s:check('jumplist', getpos('.')[1:2], [1, 1])
   call win_gotoid(first)
-  call s:jump("zebr\<CR>", #{windows: 'current'})
+  call s:jump("zebr\<CR>", #{winids: [first]})
   call s:check('current only', win_getid(), first)
 endfunction
 
@@ -93,8 +93,9 @@ endfunction
 function! s:test_funcref_engine() abort
   call s:reset(s:text)
   let s:queries = []
-  function! s:prefix(items, query, ctx) abort
+  function! s:prefix(items, query, opts) abort
     call add(s:queries, a:query)
+    call s:check('third argument', a:opts, #{key: 'text'})
     let matched = filter(copy(a:items), 'v:val.text =~# "^" . a:query')
     return [matched, map(copy(matched), 'range(len(a:query))'),
           \ map(copy(matched), '100 - v:val.lnum')]
@@ -113,21 +114,63 @@ endfunction
 
 function! s:test_labels_are_kept() abort
   let state = #{labels: {}}
-  let t = {k -> #{key: k, label: ''}}
-  let first = goda_anymotion#target#label([t('a'), t('b'), t('c')], 'ASD', state)
+  let T = {k -> #{key: k, label: ''}}
+  let first = goda_anymotion#internal#target#label([T('a'), T('b'), T('c')], 'ASD', state)
   call s:check('first', map(first, 'v:val.label'), ['A', 'S', 'D'])
-  let second = goda_anymotion#target#label([t('c'), t('x'), t('a')], 'ASD', state)
+  let second = goda_anymotion#internal#target#label([T('c'), T('x'), T('a')], 'ASD', state)
   call s:check('kept', map(second, 'v:val.label'), ['D', 'S', 'A'])
-  let third = goda_anymotion#target#label([t('1'), t('2'), t('3'), t('4')], 'AS', state)
+  let third = goda_anymotion#internal#target#label([T('1'), T('2'), T('3'), T('4')], 'AS', state)
   call s:check('cut', map(third, 'v:val.key'), ['1', '2'])
 endfunction
 
-function! s:test_bad_labels() abort
-  try
-    call goda_anymotion#setup(#{labels: 'Ab'})
-    call add(s:errors, 'labels: no error')
-  catch /^goda-anymotion: labels/
-  endtry
+function! s:test_bad_settings() abort
+  call s:reset(s:text)
+  for [name, l:Do] in [
+        \ ['labels', {-> goda_anymotion#jump(#{labels: 'Ab'})}],
+        \ ['global labels', {-> execute('let g:goda_anymotion#labels = "AA" | call goda_anymotion#jump()')}],
+        \ ['unknown key', {-> goda_anymotion#jump(#{windows: 'current'})}],
+        \ ['engine', {-> goda_anymotion#jump(#{engine: 42})}],
+        \ ['unit', {-> goda_anymotion#jump(#{unit: 'char'})}],
+        \ ['winids', {-> goda_anymotion#jump(#{winids: [999999]})}],
+        \ ]
+    try
+      call l:Do()
+      call add(s:errors, name . ': no error')
+    catch /^goda_anymotion: /
+    catch
+      call add(s:errors, name . ': ' . v:exception)
+    endtry
+    unlet! g:goda_anymotion#labels
+  endfor
+endfunction
+
+function! s:test_global_variables() abort
+  call s:reset(s:text)
+  let g:goda_anymotion#labels = 'Z'
+  call s:jump("hel" . 'Z')
+  call s:check('labels', getpos('.')[1:2], [2, 1])
+  unlet g:goda_anymotion#labels
+  function! s:last(items, query, opts) abort
+    let m = matchfuzzypos(a:items, a:query, a:opts)
+    " The last match scores best.
+    return [m[0], m[1], map(range(len(m[0])), 'v:val')]
+  endfunction
+  let g:goda_anymotion#engine = function('s:last')
+  call s:jump("ba\<CR>")
+  call s:check('engine', getpos('.')[1:2], [3, 1])
+  unlet g:goda_anymotion#engine
+endfunction
+
+function! s:test_engine_error_is_shown() abort
+  call s:reset(s:text)
+  messages clear
+  function! s:broken(items, query, opts) abort
+    return 'nope'
+  endfunction
+  call s:check('moved', s:jump("f", #{engine: function('s:broken')}), 0)
+  call s:check('message', execute('messages') =~# '\[goda_anymotion\] the engine must return', 1)
+  call s:check('pos', getpos('.')[1:2], [1, 1])
+  call s:check('matches left', filter(getmatches(), 'v:val.group =~# "^GodaAnymotion"'), [])
 endfunction
 
 function! s:test_cleanup() abort
@@ -139,14 +182,52 @@ function! s:test_cleanup() abort
   endif
 endfunction
 
-for s:name in sort(filter(map(split(execute('function /^<SNR>\d\+_test_'), "\n"),
+" With $GODA_ANYMOTION_GODA (goda.vim) and $GODA_ANYMOTION_BIN (a binary built
+" from config/), the engine goda:kasane.
+if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
+  execute 'set runtimepath+=' . fnameescape($GODA_ANYMOTION_GODA)
+  let g:goda_anymotion#binary = $GODA_ANYMOTION_BIN
+
+  function! s:test_goda_kasane() abort
+    call s:reset(['foo bar', 'abc かんたんに探す', 'kantan'])
+    " Romaji matches kana: the label is on the start of the match.
+    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
+    call s:check('kasane', getpos('.')[1:2], [3, 1])
+    call s:reset(['foo bar', 'abc かんたんに探す'])
+    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
+    call s:check('kasane kana', getpos('.')[1:2], [2, 5])
+    call s:check('goda running', goda#is_running('anymotion'), 1)
+  endfunction
+
+  function! s:test_goda_unknown_engine() abort
+    call s:reset(['foo'])
+    messages clear
+    call s:check('moved', s:jump("f\<CR>", #{engine: 'goda:nope'}), 0)
+    call s:check('message', execute('messages') =~# 'no engine "nope"', 1)
+  endfunction
+endif
+
+let s:ran = 0
+for s:name in sort(filter(map(split(execute('function /_test_'), "\n"),
       \ 'matchstr(v:val, ''<SNR>\d\+_test_\w\+'')'), 'v:val !=# ""'))
+  if $GODA_ANYMOTION_TEST !=# '' && s:name !~# $GODA_ANYMOTION_TEST
+    continue
+  endif
+  let s:ran += 1
   try
     call call(s:name, [])
   catch
     call add(s:errors, s:name . ': ' . v:exception . ' at ' . v:throwpoint)
   endtry
+  " Keys a test left unread must not reach the next one.
+  let s:left = ''
+  while getchar(1)
+    let s:left .= getcharstr()
+  endwhile
+  if s:left !=# ''
+    call add(s:errors, s:name . ': keys left unread: ' . string(s:left))
+  endif
 endfor
 
-call writefile(s:errors, $GODA_ANYMOTION_RESULT)
+call writefile(s:errors + ['# ' . s:ran], $GODA_ANYMOTION_RESULT)
 qall!

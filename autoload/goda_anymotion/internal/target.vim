@@ -1,10 +1,10 @@
-" Targets: the positions to jump to, made from the result of an engine.
+" Internal: targets, the positions to jump to, made from the result of an engine.
 " A target is #{key, winid, lnum, col, score, row, scol, hl, label}: col the
 " byte index (1-based) in the line, row/scol its screen position, hl the
 " ranges to highlight [[col, len], ...] (bytes).
 
 " The targets of the result [matched, positions, scores] of an engine.
-function! goda_anymotion#target#from_matches(items, result, unit) abort
+function! goda_anymotion#internal#target#from_matches(result, unit) abort
   let [matched, positions, scores] = a:result
   let by_key = {}
   for i in range(len(matched))
@@ -96,9 +96,9 @@ function! s:concealed(t) abort
   return s:result
 endfunction
 
-" Sort {targets} by score (then distance) or by distance from {origin}
-" (#{winid, pos} of the cursor).
-function! goda_anymotion#target#sort(targets, mode, origin) abort
+" Sort {targets} by score, then by distance from {origin} (#{winid, pos} of
+" the cursor).
+function! goda_anymotion#internal#target#sort(targets, origin) abort
   let o = screenpos(a:origin.winid, a:origin.pos[1], a:origin.pos[2])
   for t in a:targets
     let dr = t.row - o.row
@@ -107,9 +107,6 @@ function! goda_anymotion#target#sort(targets, mode, origin) abort
     let t.distance = dr * dr * 16 + dc * dc
           \ + (t.winid == a:origin.winid ? 0 : 1000000000)
   endfor
-  if a:mode ==# 'distance'
-    return sort(a:targets, {a, b -> a.distance - b.distance})
-  endif
   return sort(a:targets, {a, b -> a.score != b.score
         \ ? (a.score < b.score ? 1 : -1) : a.distance - b.distance})
 endfunction
@@ -117,7 +114,7 @@ endfunction
 " Give the first len({labels}) targets a label each; the others are dropped.
 " A target keeps the label it had before ({state}.labels: key -> label) so
 " that labels do not move while the query grows.
-function! goda_anymotion#target#label(targets, labels, state) abort
+function! goda_anymotion#internal#target#label(targets, labels, state) abort
   let targets = a:targets[: len(a:labels) - 1]
   let used = {}
   let new = {}

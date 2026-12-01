@@ -1,21 +1,16 @@
-" Collect the items to match from the windows on the screen.
+" Internal: the windows and the items to match on the screen.
 
-" The windows to jump to: those of the current tab page, but floating
-" windows, popups and running terminals; or only the current one.
-function! goda_anymotion#collect#windows(opts) abort
-  if a:opts.windows ==# 'current'
-    return [win_getid()]
-  endif
-  let wins = []
-  for winid in gettabinfo(tabpagenr())[0].windows
-    if s:excluded(winid)
-      continue
-    endif
-    call add(wins, winid)
-  endfor
-  " The current window first.
+" The default windows: those of the current tab page but floating windows,
+" popups and running terminals, the current one first. Only the current one
+" in the command-line window, which cannot be left.
+function! goda_anymotion#internal#collect#windows() abort
   let cur = win_getid()
-  return [cur] + filter(wins, 'v:val != cur')
+  if getcmdwintype() !=# ''
+    return [cur]
+  endif
+  let wins = filter(copy(gettabinfo(tabpagenr())[0].windows),
+        \ 'v:val != cur && !s:excluded(v:val)')
+  return [cur] + wins
 endfunction
 
 function! s:excluded(winid) abort
@@ -36,12 +31,21 @@ function! s:excluded(winid) abort
   return 0
 endfunction
 
-" The items of the visible lines of the windows: one per word (unit 'word')
-" or per line (unit 'line'). An item is #{idx, text, winid, lnum, col}, col
-" the byte index (1-based) of the start of text in its line.
-function! goda_anymotion#collect#items(opts, unit) abort
+" Words: runs of ASCII word characters (with "-", and with ".", "()#" as
+" fuzzy-motion.vim does), and runs of other than ASCII.
+let s:word_patterns = [
+      \ '[0-9a-zA-Z_-]\+',
+      \ '\%([0-9a-zA-Z_-]\|[.]\)\+',
+      \ '\%([0-9a-zA-Z_-]\|[().#]\)\+',
+      \ '[^\x00-\x7f]\+',
+      \ ]
+
+" The items of the visible lines of {winids}: one per word (unit 'word') or
+" per line (unit 'line'). An item is #{text, winid, lnum, col}, col the byte
+" index (1-based) of the start of text in its line.
+function! goda_anymotion#internal#collect#items(winids, unit) abort
   let items = []
-  for winid in goda_anymotion#collect#windows(a:opts)
+  for winid in a:winids
     let buf = winbufnr(winid)
     for lnum in s:visible_lines(winid)
       let line = getbufline(buf, lnum)[0]
@@ -51,12 +55,9 @@ function! goda_anymotion#collect#items(opts, unit) abort
       if a:unit ==# 'line'
         call add(items, #{text: line, winid: winid, lnum: lnum, col: 1})
       else
-        call s:words(items, line, winid, lnum, a:opts.word_patterns)
+        call s:words(items, line, winid, lnum, s:word_patterns)
       endif
     endfor
-  endfor
-  for i in range(len(items))
-    let items[i].idx = i
   endfor
   return items
 endfunction

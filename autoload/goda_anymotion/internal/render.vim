@@ -1,27 +1,26 @@
-" Drawing: the backdrop and the matched characters with window-local matches
+" Internal: drawing, the backdrop and the matched characters with window-local matches
 " (matchadd(), both editors), the labels with overlay extmarks (Neovim) or
 " popups (Vim).
 
 let s:backdrop_priority = 10
 let s:match_priority = 20
 
-function! goda_anymotion#render#open(wins) abort
+function! goda_anymotion#internal#render#open(wins) abort
   let r = #{wins: a:wins, backdrop: [], matches: [], popups: [], ns: {}}
   for winid in a:wins
     call add(r.backdrop, [winid, matchadd('GodaAnymotionBackdrop', '.*',
           \ s:backdrop_priority, -1, #{window: winid})])
     if has('nvim')
       let ns = nvim_create_namespace('goda_anymotion.' . winid)
-      if exists('*nvim__ns_set')
-        call nvim__ns_set(ns, #{wins: [winid]})
-      endif
+      " Without it, a buffer shown in two windows shows the labels in both.
+      call nvim__ns_set(ns, #{wins: [winid]})
       let r.ns[winid] = ns
     endif
   endfor
   return r
 endfunction
 
-function! goda_anymotion#render#draw(r, targets) abort
+function! goda_anymotion#internal#render#draw(r, targets) abort
   call s:clear_matches(a:r)
   let by_win = {}
   for t in a:targets
@@ -47,7 +46,7 @@ function! goda_anymotion#render#draw(r, targets) abort
   endif
 endfunction
 
-function! goda_anymotion#render#close(r) abort
+function! goda_anymotion#internal#render#close(r) abort
   call s:clear_matches(a:r)
   for [winid, id] in a:r.backdrop
     call s:matchdelete(id, winid)

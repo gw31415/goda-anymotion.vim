@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	gk "github.com/gw31415/goda-kasane"
 	"github.com/gw31415/goda-anymotion.vim/anymotion"
+	gk "github.com/gw31415/goda-kasane"
 )
 
 func TestMatches(t *testing.T) {
@@ -31,9 +31,9 @@ func TestMatches(t *testing.T) {
 func TestEngine(t *testing.T) {
 	ctx := context.Background()
 	e := New(gk.Options{})
-	items := []anymotion.Item{{0, "foo bar"}, {1, "今日は簡単な検索"}, {2, "かんたんに探す"}}
+	items := []anymotion.Item{{Index: 0, Text: "foo bar"}, {Index: 1, Text: "今日は簡単な検索"}, {Index: 2, Text: "かんたんに探す"}}
 	for round := 0; round < 2; round++ {
-		s, err := e.Begin(ctx, items, anymotion.Options{Unit: "line"})
+		s, err := e.Begin(ctx, items, e.Unit())
 		if err != nil {
 			t.Fatal(err)
 		}

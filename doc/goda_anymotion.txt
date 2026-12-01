@@ -1,0 +1,195 @@
+*goda_anymotion.txt*	Jump anywhere on the screen, with a pluggable matcher
+
+Author: gw31415
+License: MIT
+
+==============================================================================
+CONTENTS					*goda_anymotion-contents*
+
+INTRODUCTION			|goda_anymotion-introduction|
+INSTALL				|goda_anymotion-install|
+USAGE				|goda_anymotion-usage|
+FUNCTIONS			|goda_anymotion-functions|
+VARIABLES			|goda_anymotion-variables|
+ENGINES				|goda_anymotion-engines|
+HIGHLIGHTS			|goda_anymotion-highlights|
+
+==============================================================================
+INTRODUCTION					*goda_anymotion-introduction*
+
+goda-anymotion.vim moves the cursor to a word seen on the screen, in any
+window of the tab page. Type lower case letters to narrow the words down;
+each of the best ones gets an upper case label; type a label to jump there.
+
+The words are matched by an engine: a function called as |matchfuzzypos()|
+(the default is matchfuzzypos() itself), or an engine linked into a
+|goda.vim| binary, such as kasane for Japanese (romaji, kana, Migemo).
+
+There are no commands and no default mappings: map a key yourself.
+
+==============================================================================
+INSTALL						*goda_anymotion-install*
+
+Requires |goda.vim|, and Vim 9.1 or newer (|+popupwin|, |+textprop|) or
+Neovim 0.11 or newer. Install Shougo/goda.vim and gw31415/goda-anymotion.vim
+with your plugin manager. Nothing is read at startup: the plugin is loaded
+by the first call of goda_anymotion#jump().
+
+The engines of goda ("goda:<name>") need Go and a configuration module of
+your own, a small Go program that says which engines the binary has. Copy
+the directory "config" of this plugin to |g:goda_anymotion#config_dir| and
+edit its main.go: >go
+
+	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
+		"kasane": kasane.New(gk.Options{
+			// Expander: gk.Migemo, Dictionary: "/path/to/dict",
+		}),
+	}))
+<
+then run `go mod init goda-anymotion-config` and `go mod tidy` in it. The
+binary is built by goda.vim when it is first needed, and again when the
+configuration or the plugins changed. The engine kasane needs cgo (a C
+compiler) and runs on Linux (amd64, arm64) and macOS (arm64).
+
+==============================================================================
+USAGE						*goda_anymotion-usage*
+
+Map a key with |<Cmd>|: >vim
+
+	nnoremap s <Cmd>call goda_anymotion#jump()<CR>
+<
+Lua: >lua
+
+	vim.keymap.set('n', 's', function() vim.fn['goda_anymotion#jump']() end)
+<
+Put the call last in the mapping: the keys after it would be read as the
+query, as the plugin reads the typeahead (so that macros and |feedkeys()|
+work). Only Normal mode is supported for now.
+
+Keys while jumping:
+
+	a-z 0-9 ...	Add to the query (matched ignoring case; a space
+			separates words matched in any order by
+			matchfuzzypos())
+	A-Z		Jump to that label; a letter not shown is ignored
+	<BS> <C-h>	Delete the last character of the query
+	<C-w> <C-u>	Clear the query
+	<CR>		Jump to the first (best) match
+	<Esc> <C-c>	Cancel
+	other keys	Ignored
+
+When there are more matches than labels, only the best ones are labelled;
+type more to narrow them down. A match keeps its label while the query
+grows.
+
+The jump is added to the |jumplist| of the window jumped to, like |/| and
+|G|: |``| or |CTRL-O| goes back within a window, CTRL-W p (|CTRL-W_p|) to
+the window jumped from. |:keepjumps| has no effect on it.
+
+==============================================================================
+FUNCTIONS					*goda_anymotion-functions*
+
+						*goda_anymotion#jump()*
+goda_anymotion#jump([{opts}])
+		Read a query and labels from the user and jump. Returns 1
+		when the cursor moved, 0 otherwise.
+		{opts} is a |Dictionary| for this call only:
+		  winids	|List| of the |window-ID|s to search, all in the
+				current tab page. Default: the windows of the
+				tab page but floating windows, popups and
+				running terminals; only the current one in the
+				|cmdwin|.
+		  engine	The engine, as |g:goda_anymotion#engine|.
+		  labels	The labels, as |g:goda_anymotion#labels|.
+		  unit		"word": an item matched is a word of the
+				screen. "line": a line, and each run of
+				matched characters is a place to jump to.
+				Default: "word" for a function, what the
+				engine says for "goda:<name>".
+		An unknown key, or a value or variable that is not valid,
+		throws "goda_anymotion: ...". A failure of the engine while
+		jumping is shown as "[goda_anymotion] ..." and 0 is returned.
+
+						*goda_anymotion#build()*
+goda_anymotion#build()
+		Build the binary of the engines "goda:<name>" from
+		|g:goda_anymotion#config_dir| (|goda#build()|), stopping the
+		one that runs. goda.vim builds it by itself when it is
+		missing or outdated as it starts: call this after you changed
+		the configuration while the binary runs, or when an error says
+		so. With goda-pm.vim, to build after an update: >toml
+
+			hook_post_update = 'call goda_anymotion#build()'
+<
+==============================================================================
+VARIABLES					*goda_anymotion-variables*
+
+The variables are read at each jump; the plugin never sets them, so
+|:unlet| gives back the default.
+
+						*g:goda_anymotion#engine*
+g:goda_anymotion#engine
+		The engine (|goda_anymotion-engines|): a |Funcref|, the name
+		of a function, or "goda:<name>". A Lua function cannot be put
+		in |vim.g|: give it as {engine} of goda_anymotion#jump().
+		Default: function('matchfuzzypos')
+
+						*g:goda_anymotion#labels*
+g:goda_anymotion#labels
+		The labels, in the order the best matches get them: distinct
+		upper case letters A-Z.
+		Default: 'ASDFGHJKLQWERTYUIOPZXCVBNM'
+
+g:goda_anymotion#config_dir			*g:goda_anymotion#config_dir*
+g:goda_anymotion#binary				*g:goda_anymotion#binary*
+		The configuration module and the binary of the goda engines;
+		see |goda#configured#new()|.
+
+==============================================================================
+ENGINES						*goda_anymotion-engines*
+
+A function engine is called as |matchfuzzypos()| is: >
+
+	Engine({items}, {query}, #{key: 'text'})
+		-> [{matched}, {positions}, {scores}]
+<
+{items} is a |List| of |Dictionary|s, each with "text"; {query} is lower
+case. It returns the items that match (the same Dictionaries), the 0-based
+character indexes matched in the text of each, and their scores (higher is
+better), three Lists of the same length. The order does not matter. So
+function('matchfuzzypos') is an engine as it is. Example, matching the
+start of words only: >vim
+
+	function! s:prefix(items, query, opts) abort
+	  let matched = filter(copy(a:items), 'v:val.text =~? "^" . a:query')
+	  return [matched,
+	        \ map(copy(matched), 'range(strchars(a:query))'),
+	        \ map(copy(matched), '0')]
+	endfunction
+	let g:goda_anymotion#engine = function('s:prefix')
+<
+"goda:<name>" is the engine <name> of the binary built from the
+configuration module (|goda_anymotion-install|): the key of the map given to
+anymotion.Plugin() in main.go. The engine is configured there (for kasane,
+the dictionary of Migemo, for example), not in Vim script: >vim
+
+	let g:goda_anymotion#engine = 'goda:kasane'
+<
+The texts of the items are sent to the binary once per jump, and the query
+at each key.
+
+==============================================================================
+HIGHLIGHTS					*goda_anymotion-highlights*
+
+Defined with |:highlight-default| at each jump, so a color scheme or your
+vimrc can change them.
+
+GodaAnymotionBackdrop				*hl-GodaAnymotionBackdrop*
+		The windows searched. Default: links to Comment.
+GodaAnymotionMatch				*hl-GodaAnymotionMatch*
+		The characters matched. Default: links to Search.
+GodaAnymotionLabel				*hl-GodaAnymotionLabel*
+		The labels. Default: links to IncSearch.
+
+==============================================================================
+vim:tw=78:ts=8:noet:ft=help:norl:

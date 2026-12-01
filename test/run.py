@@ -33,9 +33,13 @@ else:
     sys.exit('timed out')
 if not os.path.exists(result):
     sys.exit('no result (the editor failed to run the tests)')
-errors = open(result).read().splitlines()
+lines = open(result).read().splitlines()
 os.unlink(result)
+ran = int(lines[-1][2:])
+errors = lines[:-1]
 for e in errors:
     print('FAIL', e)
-print(f'{editor}: {"ok" if not errors else str(len(errors)) + " failed"}')
+print(f'{editor}: {ran} tests, {"ok" if not errors else str(len(errors)) + " failed"}')
+if ran == 0:
+    sys.exit(1)
 sys.exit(1 if errors else 0)

@@ -6,11 +6,11 @@
 //
 //	func main() {
 //		host.Main(anymotion.Plugin(map[string]anymotion.Engine{
-//			"kasane": kasane.New(goda_kasane.Options{}),
+//			"kasane": kasane.New(gk.Options{}),
 //		}))
 //	}
 //
-// and the Vim script uses it with goda_anymotion#jump(#{engine: 'goda:kasane'}).
+// and the Vim script uses it with let g:goda_anymotion#engine = 'goda:kasane'.
 package anymotion
 
 import (
@@ -25,9 +25,10 @@ import (
 	"github.com/Shougo/goda.vim/sdk"
 )
 
-// ScriptVersion goes with s:version of autoload/goda_anymotion/engine/goda.vim:
-// bump both when the requests change.
-const ScriptVersion = 1
+// ScriptVersion goes with s:version of
+// autoload/goda_anymotion/internal/goda.vim: bump both when the requests
+// change.
+const ScriptVersion = 2
 
 // Item is one item to match: a word or a line on the screen.
 type Item struct {
@@ -46,17 +47,12 @@ type Match struct {
 	Score float64
 }
 
-// Options are those of one jump.
-type Options struct {
-	// Unit is "word" (an item is a word) or "line" (an item is a line).
-	Unit string
-	// Engine are the engine_opts of the Vim script, as they are.
-	Engine map[string]any
-}
-
 // Engine starts a Session for each jump.
 type Engine interface {
-	Begin(ctx context.Context, items []Item, opts Options) (Session, error)
+	// Unit is the unit of the items the engine is made for, unless the
+	// jump says another: "word" (an item is a word) or "line" (a line).
+	Unit() string
+	Begin(ctx context.Context, items []Item, unit string) (Session, error)
 }
 
 // Session matches the queries typed during one jump, on the items given to
@@ -69,15 +65,17 @@ type Session interface {
 type plugin struct {
 	engines map[string]Engine
 
-	mu       sync.Mutex
-	next     int
-	sessions map[int]Session
+	mu sync.Mutex
+	// sessions holds the session of the last jump of each engine. A jump
+	// holds the screen, so there is one at a time; the next Begin of the
+	// engine, or Close, ends it.
+	sessions map[string]Session
 }
 
 // Plugin returns the goda.vim plugin "anymotion" serving {engines}: the
 // engine "goda:<name>" of the Vim script is engines[name].
 func Plugin(engines map[string]Engine) sdk.Plugin {
-	return &plugin{engines: engines, sessions: map[int]Session{}}
+	return &plugin{engines: engines, sessions: map[string]Session{}}
 }
 
 func (p *plugin) Name() string { return "anymotion" }
@@ -86,95 +84,91 @@ func (p *plugin) ScriptVersion() int { return ScriptVersion }
 
 func (p *plugin) Handlers() map[string]sdk.Handler {
 	return map[string]sdk.Handler{
-		"status": p.status,
-		"begin":  p.begin,
-		"match":  p.match,
-		"end":    p.end,
+		"unit":  p.unit,
+		"begin": p.begin,
+		"match": p.match,
 	}
 }
 
-// status is "" when the configuration is valid, why not otherwise.
-func (p *plugin) status(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	if len(p.engines) == 0 {
-		return "no engine: give anymotion.Plugin() at least one", nil
-	}
-	for name, e := range p.engines {
-		if e == nil {
-			return fmt.Sprintf("engine %q is nil", name), nil
+func (p *plugin) engine(name string) (Engine, error) {
+	e, ok := p.engines[name]
+	if !ok || e == nil {
+		names := make([]string, 0, len(p.engines))
+		for n := range p.engines {
+			names = append(names, n)
 		}
+		sort.Strings(names)
+		return nil, fmt.Errorf("no engine %q in the binary (it has: %s)", name, strings.Join(names, ", "))
 	}
-	return "", nil
+	return e, nil
 }
 
-func (p *plugin) names() string {
-	names := make([]string, 0, len(p.engines))
-	for name := range p.engines {
-		names = append(names, name)
+// unit(engine) -> "word" | "line"
+func (p *plugin) unit(ctx context.Context, h sdk.Host, params []any) (any, error) {
+	var name string
+	if err := sdk.DecodeArgs(params, &name); err != nil {
+		return nil, err
 	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
+	e, err := p.engine(name)
+	if err != nil {
+		return nil, err
+	}
+	u := e.Unit()
+	if u != "word" && u != "line" {
+		return nil, fmt.Errorf("engine %q: Unit() is %q, not \"word\" or \"line\"", name, u)
+	}
+	return u, nil
 }
 
-type beginOptions struct {
-	Unit string         `json:"unit"`
-	Opts map[string]any `json:"opts"`
-}
-
-// begin(engine, texts, opts) -> session
+// begin(engine, texts, unit)
 func (p *plugin) begin(ctx context.Context, h sdk.Host, params []any) (any, error) {
 	var (
 		name  string
 		texts []string
-		opts  beginOptions
+		unit  string
 	)
-	if err := sdk.DecodeArgs(params, &name, &texts, &opts); err != nil {
+	if err := sdk.DecodeArgs(params, &name, &texts, &unit); err != nil {
 		return nil, err
 	}
-	e, ok := p.engines[name]
-	if !ok {
-		return nil, fmt.Errorf("no engine %q in the binary (it has: %s)", name, p.names())
+	e, err := p.engine(name)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if old, ok := p.sessions[name]; ok {
+		delete(p.sessions, name)
+		if err := old.Close(); err != nil {
+			return nil, fmt.Errorf("engine %q: %w", name, err)
+		}
 	}
 	items := make([]Item, len(texts))
 	for i, t := range texts {
 		items[i] = Item{Index: i, Text: t}
 	}
-	s, err := e.Begin(ctx, items, Options{Unit: opts.Unit, Engine: opts.Opts})
+	s, err := e.Begin(ctx, items, unit)
 	if err != nil {
 		return nil, fmt.Errorf("engine %q: %w", name, err)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.next++
-	p.sessions[p.next] = s
-	return p.next, nil
+	p.sessions[name] = s
+	return nil, nil
 }
 
-func (p *plugin) session(id int) (Session, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s, ok := p.sessions[id]
-	if !ok {
-		return nil, fmt.Errorf("no session %d", id)
-	}
-	return s, nil
-}
-
-// match(session, query) -> [indexes, positions, scores]
+// match(engine, query) -> [indexes, positions, scores]
 func (p *plugin) match(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var (
-		id    int
-		query string
-	)
-	if err := sdk.DecodeArgs(params, &id, &query); err != nil {
+	var name, query string
+	if err := sdk.DecodeArgs(params, &name, &query); err != nil {
 		return nil, err
 	}
-	s, err := p.session(id)
-	if err != nil {
-		return nil, err
+	p.mu.Lock()
+	s, ok := p.sessions[name]
+	p.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("engine %q: match before begin", name)
 	}
 	matches, err := s.Match(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("engine %q: %w", name, err)
 	}
 	indexes := make([]any, len(matches))
 	positions := make([]any, len(matches))
@@ -191,30 +185,14 @@ func (p *plugin) match(ctx context.Context, h sdk.Host, params []any) (any, erro
 	return []any{indexes, positions, scores}, nil
 }
 
-// end(session)
-func (p *plugin) end(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var id int
-	if err := sdk.DecodeArgs(params, &id); err != nil {
-		return nil, err
-	}
-	p.mu.Lock()
-	s, ok := p.sessions[id]
-	delete(p.sessions, id)
-	p.mu.Unlock()
-	if !ok {
-		return nil, nil
-	}
-	return nil, s.Close()
-}
-
-// Close closes the sessions left open (sdk.Closer).
+// Close ends the sessions left (sdk.Closer).
 func (p *plugin) Close(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var errs []error
-	for id, s := range p.sessions {
+	for name, s := range p.sessions {
 		errs = append(errs, s.Close())
-		delete(p.sessions, id)
+		delete(p.sessions, name)
 	}
 	return errors.Join(errs...)
 }

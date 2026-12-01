@@ -1,9 +1,33 @@
 # goda-anymotion.vim
 
-画面に見えている任意の位置(分割したウィンドウをまたいで)へ、小文字で絞り込み
-大文字のラベルで飛ぶ Vim/Neovim プラグイン。fuzzy-motion.vim の代わりとして
-作る。照合エンジンは差し替えられる(既定は Vim 組み込みの `matchfuzzypos()`、
-[goda.vim](https://github.com/Shougo/goda.vim) のバイナリに
-[goda-kasane](https://github.com/gw31415/goda-kasane) を組み込んだものも使える)。
+Jump to a word seen on the screen, in any window of the tab page: type lower
+case letters to narrow the words down, then the upper case label of the one
+to jump to. A replacement for fuzzy-motion.vim on
+[goda.vim](https://github.com/Shougo/goda.vim).
 
-まだ設計段階で、実装はない。設計は [docs/design.md](docs/design.md)。
+The matcher is pluggable: a function called as `matchfuzzypos()` (the
+default is `matchfuzzypos()` itself), or an engine linked into the goda
+binary, such as [kasane](https://github.com/gw31415/kasane) through
+[goda-kasane](https://github.com/gw31415/goda-kasane), which reads romaji as
+Japanese (kana, and kanji with a Migemo dictionary).
+
+```vim
+nnoremap s <Cmd>call goda_anymotion#jump()<CR>
+" Japanese, with the engine kasane of your goda binary:
+let g:goda_anymotion#engine = 'goda:kasane'
+```
+
+Requires goda.vim, and Vim 9.1+ or Neovim 0.11+. See
+[`:help goda_anymotion`](doc/goda_anymotion.txt), and
+[docs/design.md](docs/design.md) for the design (in Japanese).
+
+## Tests
+
+```sh
+test/run.py vim       # or nvim: e2e in a pseudo terminal
+go test ./...         # the anymotion package
+(cd engine/kasane && go test ./...)
+```
+
+With `GODA_ANYMOTION_GODA=/path/to/goda.vim` and `GODA_ANYMOTION_BIN=` a
+binary built from `config/`, `test/run.py` also tests `goda:kasane`.

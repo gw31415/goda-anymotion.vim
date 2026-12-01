@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"sync"
 
-	gk "github.com/gw31415/goda-kasane"
 	"github.com/gw31415/goda-anymotion.vim/anymotion"
+	gk "github.com/gw31415/goda-kasane"
 )
 
 // The field of the text of an item.
@@ -54,7 +54,11 @@ func (e *engine) load() error {
 	return e.err
 }
 
-func (e *engine) Begin(ctx context.Context, items []anymotion.Item, opts anymotion.Options) (anymotion.Session, error) {
+// Unit is "line": kasane gives the ranges that match in a line, so no word
+// has to be cut out of Japanese text.
+func (e *engine) Unit() string { return "line" }
+
+func (e *engine) Begin(ctx context.Context, items []anymotion.Item, unit string) (anymotion.Session, error) {
 	if err := e.load(); err != nil {
 		return nil, err
 	}

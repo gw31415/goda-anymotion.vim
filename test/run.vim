@@ -234,6 +234,16 @@ if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
     call s:check('goda running', goda#is_running('anymotion'), 1)
   endfunction
 
+  function! s:test_goda_log() abort
+    call s:reset(['foo bar', 'kantan'])
+    let g:goda_anymotion#log = tempname()
+    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
+    let last = json_decode(readfile(g:goda_anymotion#log)[-1])
+    call s:check('stderr of goda', match(last.goda, 'kasane: loaded') >= 0, 1)
+    call delete(g:goda_anymotion#log)
+    unlet g:goda_anymotion#log
+  endfunction
+
   function! s:test_goda_unknown_engine() abort
     call s:reset(['foo'])
     messages clear

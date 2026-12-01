@@ -118,7 +118,9 @@ function! s:goda_log() abort
     return []
   endif
   try
-    return goda#log('anymotion')[-20:]
+    let lines = goda#log('anymotion')
+    " Not lines[-20:]: empty when there are fewer.
+    return lines[max([0, len(lines) - 20]) :]
   catch
     return []
   endtry

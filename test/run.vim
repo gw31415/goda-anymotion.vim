@@ -230,24 +230,6 @@ function! s:test_cmdline_mapping() abort
   cunmap <buffer> <C-x>
 endfunction
 
-function! s:test_log() abort
-  call s:reset(s:text)
-  let g:goda_anymotion#log = tempname()
-  call s:jump("qux\<CR>")
-  let events = map(readfile(g:goda_anymotion#log), 'json_decode(v:val).event')
-  call s:check('events', events,
-        \ ['start', 'items', 'begin', 'key', 'match', 'key', 'match', 'key', 'match', 'input', 'end'])
-  let last = json_decode(readfile(g:goda_anymotion#log)[-1])
-  call s:check('end', [last.moved, last.query, last.cursor], [1, 'qux', [3, 8]])
-  call delete(g:goda_anymotion#log)
-  unlet g:goda_anymotion#log
-  " A file that cannot be written does not break the jump.
-  let g:goda_anymotion#log = '/nonexistent/dir/log'
-  call s:reset(s:text)
-  call s:check('unwritable', s:jump("qux\<CR>"), 1)
-  unlet g:goda_anymotion#log
-endfunction
-
 if has('nvim')
   function! s:test_cmdheight_zero() abort
     call s:reset(s:text)
@@ -286,13 +268,9 @@ if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
   " Each place of a line in the positions is a target.
   function! s:test_goda_matches_in_a_line() abort
     call s:reset(['foo xx foo yy foo'])
-    let g:goda_anymotion#log = tempname()
-    call s:jump("foo\<Esc>", #{engine: 'goda:substr'})
-    let counts = map(filter(map(readfile(g:goda_anymotion#log), 'json_decode(v:val)'),
-          \ 'v:val.event ==# "match"'), 'v:val.targets')
-    call s:check('targets', counts[-1], 3)
-    call delete(g:goda_anymotion#log)
-    unlet g:goda_anymotion#log
+    " Three targets, labelled by distance from the cursor: the third is D.
+    call s:jump("foo" . 'D', #{engine: 'goda:substr'})
+    call s:check('third', getpos('.')[1:2], [1, 15])
   endfunction
 
   " g:goda_anymotion#engine_params reaches the engine as it is.
@@ -315,12 +293,8 @@ if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
 
   function! s:test_goda_log() abort
     call s:reset(['foo bar', 'baz'])
-    let g:goda_anymotion#log = tempname()
     call s:jump("baz\<CR>", #{engine: 'goda:substr'})
-    let last = json_decode(readfile(g:goda_anymotion#log)[-1])
-    call s:check('stderr of goda', match(last.goda, 'substr: ready') >= 0, 1)
-    call delete(g:goda_anymotion#log)
-    unlet g:goda_anymotion#log
+    call s:check('stderr of goda', match(goda#log('anymotion'), 'substr: ready') >= 0, 1)
   endfunction
 
   function! s:test_goda_unknown_engine() abort

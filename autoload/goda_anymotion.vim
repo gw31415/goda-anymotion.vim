@@ -15,11 +15,6 @@ function! goda_anymotion#jump(...) abort
   endif
   let opts = s:opts(a:0 ? a:1 : {})
   call s:highlight()
-  let L = function('goda_anymotion#internal#log#write')
-  let Ms = function('goda_anymotion#internal#log#ms')
-  call L('start', #{opts: opts, mode: mode(1),
-        \ winid: win_getid(), buf: bufname(), cursor: getcurpos()[1:2],
-        \ version: has('nvim') ? matchstr(execute('version'), 'NVIM v\S\+') : v:version})
 
   let origin = #{winid: win_getid(), pos: getcurpos()}
   let state = #{query: '', targets: [], labels: {}, origin: origin}
@@ -27,16 +22,12 @@ function! goda_anymotion#jump(...) abort
   let chosen = {}
   let error = ''
   try
-    let t = reltime()
     let engine = goda_anymotion#internal#engine#new(opts.engine)
     let engine.params = opts.params
     let unit = opts.unit !=# '' ? opts.unit : engine.unit()
     let items = goda_anymotion#internal#collect#items(opts.winids, unit)
-    call L('items', #{unit: unit, count: len(items), ms: Ms(t)})
-    let t = reltime()
     call engine.begin(items, unit)
     let render = goda_anymotion#internal#render#open(opts.winids)
-    call L('begin', #{ms: Ms(t)})
     call goda_anymotion#internal#render#draw(render, state.targets)
     redraw
     " The query is read with input() on the command line, as fzyselect.vim
@@ -44,7 +35,7 @@ function! goda_anymotion#jump(...) abort
     " work, and nothing is echoed. Each change matches again (s:changed()).
     let s:jump = #{engine: engine, items: items, unit: unit, state: state,
           \ labels: opts.labels, render: render, line: '', chosen: {},
-          \ error: '', log: L, ms: Ms}
+          \ error: ''}
     augroup goda_anymotion_input
       autocmd!
       autocmd CmdlineChanged @ call s:changed()
@@ -61,7 +52,6 @@ function! goda_anymotion#jump(...) abort
     finally
       autocmd! goda_anymotion_input
     endtry
-    call L('input', #{line: line, query: state.query})
     if s:jump.error !=# ''
       let error = s:jump.error
     elseif !empty(s:jump.chosen)
@@ -72,12 +62,9 @@ function! goda_anymotion#jump(...) abort
     endif
   catch /^Vim:Interrupt$/
     let chosen = {}
-    call L('interrupt', {})
   catch
     let chosen = {}
     let error = v:exception
-    call L('error', #{exception: v:exception, throwpoint: v:throwpoint,
-          \ goda: s:goda_log()})
   finally
     let s:jump = {}
     call s:cleanup(render)
@@ -88,30 +75,9 @@ function! goda_anymotion#jump(...) abort
     return 0
   endif
   if empty(chosen)
-    call L('end', #{moved: 0, query: state.query, goda: s:goda_log()})
     return 0
   endif
-  let moved = s:goto(chosen)
-  call L('end', #{moved: moved, query: state.query,
-        \ chosen: #{winid: chosen.winid, lnum: chosen.lnum, col: chosen.col,
-        \   label: chosen.label},
-        \ cursor: getcurpos()[1:2], goda: s:goda_log()})
-  return moved
-endfunction
-
-" The last lines of the stderr of the goda binary, if it is used (logged
-" only: not when there is no log).
-function! s:goda_log() abort
-  if !goda_anymotion#internal#log#enabled() || !exists('*goda#log')
-    return []
-  endif
-  try
-    let lines = goda#log('anymotion')
-    " Not lines[-20:]: empty when there are fewer.
-    return lines[max([0, len(lines) - 20]) :]
-  catch
-    return []
-  endtry
+  return s:goto(chosen)
 endfunction
 
 " Build the binary of the goda engines from g:goda_anymotion#config_dir.
@@ -220,7 +186,6 @@ function! s:changed() abort
   if line ==# j.line
     return
   endif
-  call j.log('key', #{line: line, before: j.line})
   try
     let last = strcharpart(line, strchars(line) - 1)
     if strcharpart(line, 0, strchars(line) - 1) ==# j.line && last =~# '^\u$'
@@ -235,19 +200,11 @@ function! s:changed() abort
     endif
     let j.line = line
     let j.state.query = tolower(line)
-    let t = reltime()
     let j.state.targets = s:update(j.engine, j.items, j.unit, j.state, j.labels)
-    call j.log('match', #{query: j.state.query, targets: len(j.state.targets),
-          \ labelled: len(filter(copy(j.state.targets), 'v:val.label !=# ""')),
-          \ best: map(j.state.targets[:4], '#{lnum: v:val.lnum, col: v:val.col,'
-          \   . ' label: v:val.label, score: v:val.score}'),
-          \ ms: j.ms(t)})
     call goda_anymotion#internal#render#draw(j.render, j.state.targets)
     call s:redraw_cmdline()
   catch
     let j.error = v:exception
-    call j.log('error', #{exception: v:exception, throwpoint: v:throwpoint,
-          \ goda: s:goda_log()})
     " Not <Esc>: from feedkeys() it would enter the line, as 'cpoptions' x.
     call feedkeys("\<C-c>", 'n')
   endtry

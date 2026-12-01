@@ -2,6 +2,8 @@ package kasane
 
 import (
 	"context"
+	"errors"
+	"os"
 	"reflect"
 	"testing"
 
@@ -53,5 +55,39 @@ func TestEngine(t *testing.T) {
 			t.Fatal(err)
 		}
 		items = items[:3]
+	}
+}
+
+// With a Migemo dictionary ($GODA_ANYMOTION_MIGEMO_DICT), a term the
+// dictionary expands to too many words is matched without it.
+func TestMigemoTooManyExpansions(t *testing.T) {
+	dict := os.Getenv("GODA_ANYMOTION_MIGEMO_DICT")
+	if dict == "" {
+		t.Skip("GODA_ANYMOTION_MIGEMO_DICT is not set")
+	}
+	ctx := context.Background()
+	e := New(gk.Options{Expander: gk.Migemo, Dictionary: dict})
+	s, err := e.Begin(ctx, []anymotion.Item{{Index: 0, Text: "foo"}, {Index: 1, Text: "ひすい"}, {Index: 2, Text: "検索"}}, e.Unit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{"his", "kensaku"} {
+		ms, err := s.Match(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if len(ms) != 1 {
+			t.Fatalf("%s: matches %+v", q, ms)
+		}
+	}
+}
+
+func TestTooManyExpansions(t *testing.T) {
+	if !TooManyExpansions(errors.New("kasane: term `his` exceeded the expansion limit of 4096")) {
+		t.Fatal("not detected")
+	}
+	if TooManyExpansions(nil) || TooManyExpansions(errors.New("kasane: other")) {
+		t.Fatal("false positive")
 	}
 }

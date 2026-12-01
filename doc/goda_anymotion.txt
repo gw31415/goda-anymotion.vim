@@ -69,8 +69,10 @@ configuration is a Go module: its go.mod requires the modules it imports,
 and "go mod tidy" runs before each build. What an engine needs to build (cgo,
 a platform) is up to the engine.
 
-Do not load this plugin lazily when you use the engines of goda: goda.vim
-finds the Go code of the plugins on 'runtimepath' (|g:goda#workspace|).
+The plugin can be loaded lazily, on its mapping: the binary is built by the
+first jump, when the plugin is on 'runtimepath', where goda.vim finds its Go
+code (|g:goda#workspace|; the packages of 'packpath' are found before they
+are loaded too).
 
 ==============================================================================
 USAGE						*goda_anymotion-usage*

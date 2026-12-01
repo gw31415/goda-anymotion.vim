@@ -20,9 +20,7 @@ Install it with [goda.vim](https://github.com/Shougo/goda.vim), and map a key.
 {
   'gw31415/goda-anymotion.vim',
   dependencies = { 'Shougo/goda.vim' },
-  config = function()
-    vim.keymap.set('n', 's', '<Cmd>call goda_anymotion#jump()<CR>')
-  end,
+  keys = { { 's', '<Cmd>call goda_anymotion#jump()<CR>' } },
 }
 ```
 

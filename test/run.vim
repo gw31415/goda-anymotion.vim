@@ -202,7 +202,8 @@ if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
   function! s:test_goda_unknown_engine() abort
     call s:reset(['foo'])
     messages clear
-    call s:check('moved', s:jump("f\<CR>", #{engine: 'goda:nope'}), 0)
+    " The engine is asked its unit before any key is read.
+    call s:check('moved', s:jump('', #{engine: 'goda:nope'}), 0)
     call s:check('message', execute('messages') =~# 'no engine "nope"', 1)
   endfunction
 endif

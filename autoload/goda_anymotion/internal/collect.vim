@@ -1,7 +1,8 @@
 " Internal: the windows and the items to match on the screen.
 
-" The default windows: those of the current tab page but floating windows,
-" popups and running terminals, the current one first. Only the current one
+" The default windows: those of the current tab page but floating windows
+" that cannot be focused, popups and running terminals, the current one
+" first. Only the current one
 " in the command-line window, which cannot be left.
 function! goda_anymotion#internal#collect#windows() abort
   let cur = win_getid()
@@ -16,7 +17,8 @@ endfunction
 function! s:excluded(winid) abort
   if has('nvim')
     let config = nvim_win_get_config(a:winid)
-    if get(config, 'relative', '') !=# '' || !get(config, 'focusable', v:true)
+    if get(config, 'relative', '') !=# ''
+          \ && (!get(config, 'focusable', v:true) || get(config, 'hide', v:false))
       return 1
     endif
   elseif win_gettype(a:winid) ==# 'popup'
@@ -49,6 +51,10 @@ function! goda_anymotion#internal#collect#items(winids, unit) abort
     let buf = winbufnr(winid)
     for lnum in s:visible_lines(winid)
       let line = getbufline(buf, lnum)[0]
+      if lnum == s:partial
+        " Only what is shown of a line cut at the bottom of the window.
+        let line = strpart(line, 0, s:shown_bytes(winid, lnum, line))
+      endif
       if line ==# ''
         continue
       endif
@@ -63,13 +69,37 @@ function! goda_anymotion#internal#collect#items(winids, unit) abort
 endfunction
 
 " The line numbers shown in {winid}: from w0 to w$, without the lines of the
-" closed folds.
+" closed folds, and the line after w$ when the window shows its start (a
+" wrapped line cut at the bottom, 'display' "lastline" or "truncate"), which
+" is s:partial then (0 when none).
 function! s:visible_lines(winid) abort
   let s:lines = []
+  let s:partial = 0
   call win_execute(a:winid, 'call s:collect_lines()')
   let lines = s:lines
   unlet s:lines
   return lines
+endfunction
+
+" The bytes of {line} (line {lnum} of {winid}) shown on the screen: up to the
+" last character with a screen position.
+function! s:shown_bytes(winid, lnum, line) abort
+  let lo = 1
+  let hi = len(a:line)
+  if screenpos(a:winid, a:lnum, hi).row > 0
+    return hi
+  endif
+  " The start is shown, the end is not: the last byte shown is in [lo, hi).
+  while hi - lo > 1
+    let mid = (lo + hi) / 2
+    if screenpos(a:winid, a:lnum, mid).row > 0
+      let lo = mid
+    else
+      let hi = mid
+    endif
+  endwhile
+  " To the end of the character at lo.
+  return lo - 1 + len(matchstr(a:line, '\%' . lo . 'c.'))
 endfunction
 
 function! s:collect_lines() abort
@@ -84,6 +114,12 @@ function! s:collect_lines() abort
     call add(s:lines, lnum)
     let lnum += 1
   endwhile
+  " lnum: the line after w$ (after its fold).
+  if lnum <= line('$') && foldclosed(lnum) < 0
+        \ && screenpos(win_getid(), lnum, 1).row > 0
+    call add(s:lines, lnum)
+    let s:partial = lnum
+  endif
 endfunction
 
 function! s:words(items, line, winid, lnum, patterns) abort

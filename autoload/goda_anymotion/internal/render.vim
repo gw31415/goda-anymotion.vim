@@ -6,6 +6,9 @@ let s:backdrop_priority = 10
 let s:match_priority = 20
 
 function! goda_anymotion#internal#render#open(wins) abort
+  if !has('nvim')
+    call s:label_on_match()
+  endif
   let r = #{wins: a:wins, backdrop: [], matches: [], popups: [], ns: {}}
   for winid in a:wins
     call add(r.backdrop, [winid, matchadd('GodaAnymotionBackdrop', '.*',
@@ -98,7 +101,7 @@ function! s:nvim_labels(r, targets) abort
   call s:nvim_clear(a:r)
   for t in a:targets
     call nvim_buf_set_extmark(winbufnr(t.winid), a:r.ns[t.winid], t.lnum - 1, t.col - 1, #{
-          \ virt_text: [[s:label_text(t), 'GodaAnymotionLabel']],
+          \ virt_text: [[s:label_text(t), ['GodaAnymotionMatch', 'GodaAnymotionLabel']]],
           \ virt_text_pos: 'overlay',
           \ priority: 65535,
           \ })
@@ -117,7 +120,7 @@ function! s:vim_labels(r, targets) abort
       call popup_show(id)
     else
       call add(a:r.popups, popup_create(text, extend(opts, #{
-            \ highlight: 'GodaAnymotionLabel',
+            \ highlight: 'GodaAnymotionLabelOnMatch',
             \ zindex: 250,
             \ wrap: v:false,
             \ fixed: v:true,
@@ -128,4 +131,27 @@ function! s:vim_labels(r, targets) abort
   for id in a:r.popups[i :]
     call popup_hide(id)
   endfor
+endfunction
+
+" The label is on the first character matched: its background is that of
+" GodaAnymotionMatch, so that the match is seen in one piece. Neovim combines
+" the two groups of the extmark; a popup of Vim takes one group, made here.
+function! s:label_on_match() abort
+  let label = synIDtrans(hlID('GodaAnymotionLabel'))
+  let match = synIDtrans(hlID('GodaAnymotionMatch'))
+  let attrs = []
+  for mode in ['gui', 'cterm']
+    let fg = synIDattr(label, 'fg#', mode)
+    let bg = synIDattr(match, 'bg#', mode)
+    if fg !=# '' && fg !=# '-1'
+      call add(attrs, mode . 'fg=' . fg)
+    endif
+    if bg !=# '' && bg !=# '-1'
+      call add(attrs, mode . 'bg=' . bg)
+    endif
+    let flags = filter(['bold', 'italic', 'underline', 'reverse'],
+          \ 'synIDattr(label, v:val, mode) ==# "1"')
+    call add(attrs, mode . '=' . (empty(flags) ? 'NONE' : join(flags, ',')))
+  endfor
+  execute 'highlight GodaAnymotionLabelOnMatch' join(attrs)
 endfunction

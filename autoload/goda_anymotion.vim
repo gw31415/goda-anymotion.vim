@@ -4,7 +4,7 @@
 " Everything under goda_anymotion#internal# is internal.
 
 let s:default_labels = 'ASDFGHJKLQWERTYUIOPZXCVBNM'
-let s:keys = ['winids', 'engine', 'labels', 'unit']
+let s:keys = ['winids', 'engine', 'labels', 'unit', 'params']
 
 " Jump to a position chosen on the screen. Returns 1 when the cursor moved.
 " Invalid {opts} or settings throw; a failure of the engine during the jump
@@ -17,7 +17,7 @@ function! goda_anymotion#jump(...) abort
   call s:highlight()
   let L = function('goda_anymotion#internal#log#write')
   let Ms = function('goda_anymotion#internal#log#ms')
-  call L('start', #{opts: opts, cmdheight: &cmdheight, mode: mode(1),
+  call L('start', #{opts: opts, mode: mode(1),
         \ winid: win_getid(), buf: bufname(), cursor: getcurpos()[1:2],
         \ version: has('nvim') ? matchstr(execute('version'), 'NVIM v\S\+') : v:version})
 
@@ -26,15 +26,10 @@ function! goda_anymotion#jump(...) abort
   let render = {}
   let chosen = {}
   let error = ''
-  " The prompt is echoed: with 'cmdheight' 0 (Neovim), each echo would ask
-  " for hit-enter.
-  let cmdheight = &cmdheight
-  if cmdheight == 0
-    let &cmdheight = 1
-  endif
   try
     let t = reltime()
     let engine = goda_anymotion#internal#engine#new(opts.engine)
+    let engine.params = opts.params
     let unit = opts.unit !=# '' ? opts.unit : engine.unit()
     let items = goda_anymotion#internal#collect#items(opts.winids, unit)
     call L('items', #{unit: unit, count: len(items), ms: Ms(t)})
@@ -42,43 +37,39 @@ function! goda_anymotion#jump(...) abort
     call engine.begin(items, unit)
     let render = goda_anymotion#internal#render#open(opts.winids)
     call L('begin', #{ms: Ms(t)})
-    while v:true
-      call goda_anymotion#internal#render#draw(render, state.targets)
-      call s:prompt(state.query)
-      let c = getcharstr()
-      call L('key', #{key: keytrans(c), query: state.query})
-      if c ==# "\<Esc>" || c ==# "\<C-c>"
-        break
-      elseif c ==# "\<CR>" || c ==# "\<NL>"
-        if !empty(state.targets)
-          let chosen = state.targets[0]
-        endif
-        break
-      elseif c ==# "\<BS>" || c ==# "\<C-h>"
-        let state.query = strcharpart(state.query, 0, strchars(state.query) - 1)
-      elseif c ==# "\<C-w>" || c ==# "\<C-u>"
-        let state.query = ''
-      elseif c =~# '^\u$'
-        let chosen = s:by_label(state.targets, c)
-        if !empty(chosen)
-          break
-        endif
-        " Not a label shown: ignored.
-        continue
-      elseif s:printable(c)
-        let state.query .= tolower(c)
-      else
-        " Other special keys and control characters: ignored.
-        continue
+    call goda_anymotion#internal#render#draw(render, state.targets)
+    redraw
+    " The query is read with input() on the command line, as fzyselect.vim
+    " does: the command-line keys and mappings (and an input method on it)
+    " work, and nothing is echoed. Each change matches again (s:changed()).
+    let s:jump = #{engine: engine, items: items, unit: unit, state: state,
+          \ labels: opts.labels, render: render, line: '', chosen: {},
+          \ error: '', log: L, ms: Ms}
+    augroup goda_anymotion_input
+      autocmd!
+      autocmd CmdlineChanged @ call s:changed()
+      if has('nvim')
+        " With 'cmdheight' 0, input() run by a command (this <Cmd> mapping)
+        " starts the message area on a new line: it shows blank lines above
+        " the prompt until the line changes. Redraw them away, and draw the
+        " prompt again.
+        autocmd CmdlineEnter @ ++once call s:redraw_cmdline()
       endif
-      let t = reltime()
-      let state.targets = s:update(engine, items, unit, state, opts.labels)
-      call L('match', #{query: state.query, targets: len(state.targets),
-            \ labelled: len(filter(copy(state.targets), 'v:val.label !=# ""')),
-            \ best: map(state.targets[:4], '#{lnum: v:val.lnum, col: v:val.col,'
-            \   . ' label: v:val.label, score: v:val.score}'),
-            \ ms: Ms(t)})
-    endwhile
+    augroup END
+    try
+      let line = input('anymotion> ')
+    finally
+      autocmd! goda_anymotion_input
+    endtry
+    call L('input', #{line: line, query: state.query})
+    if s:jump.error !=# ''
+      let error = s:jump.error
+    elseif !empty(s:jump.chosen)
+      let chosen = s:jump.chosen
+    elseif line !=# '' && !empty(state.targets)
+      " <CR>: the best match.
+      let chosen = state.targets[0]
+    endif
   catch /^Vim:Interrupt$/
     let chosen = {}
     call L('interrupt', {})
@@ -88,10 +79,8 @@ function! goda_anymotion#jump(...) abort
     call L('error', #{exception: v:exception, throwpoint: v:throwpoint,
           \ goda: s:goda_log()})
   finally
+    let s:jump = {}
     call s:cleanup(render)
-    if &cmdheight != cmdheight
-      let &cmdheight = cmdheight
-    endif
   endtry
 
   if error !=# ''
@@ -106,8 +95,7 @@ function! goda_anymotion#jump(...) abort
   call L('end', #{moved: moved, query: state.query,
         \ chosen: #{winid: chosen.winid, lnum: chosen.lnum, col: chosen.col,
         \   label: chosen.label},
-        \ cursor: getcurpos()[1:2], cmdheight: &cmdheight,
-        \ goda: s:goda_log()})
+        \ cursor: getcurpos()[1:2], goda: s:goda_log()})
   return moved
 endfunction
 
@@ -149,9 +137,18 @@ function! s:opts(opts) abort
         \ labels: get(a:opts, 'labels',
         \   get(g:, 'goda_anymotion#labels', s:default_labels)),
         \ unit: get(a:opts, 'unit', ''),
+        \ params: get(a:opts, 'params',
+        \   get(g:, 'goda_anymotion#engine_params', {})),
         \ }
   call s:check_labels(opts.labels)
   call goda_anymotion#internal#engine#check(opts.engine)
+  if opts.params is# [] || (type(opts.params) == v:t_list && empty(opts.params))
+    " {} of Lua (vim.g) is an empty List.
+    let opts.params = {}
+  endif
+  if type(opts.params) != v:t_dict
+    throw 'goda_anymotion: params must be a Dictionary: ' . string(opts.params)
+  endif
   if index(['', 'word', 'line'], opts.unit) < 0
     throw 'goda_anymotion: unit must be "word" or "line": ' . string(opts.unit)
   endif
@@ -185,22 +182,90 @@ function! s:check_winids(winids) abort
   return copy(a:winids)
 endfunction
 
+" The default highlights, from the color scheme (defined at each jump, as a
+" color scheme clears them):
+" - GodaAnymotionBackdrop: the text made faint, keeping its colors (the
+"   "dim" attribute of Neovim; NonText in Vim, which has none).
+" - GodaAnymotionMatch: a background that stands out a little, Visual (not
+"   CursorLine: the line of the cursor has it already).
+" - GodaAnymotionLabel: the primary color of the scheme (Function) in bold.
 function! s:highlight() abort
-  highlight default link GodaAnymotionBackdrop Comment
-  highlight default link GodaAnymotionMatch Search
-  highlight default link GodaAnymotionLabel IncSearch
+  if has('nvim')
+    highlight default GodaAnymotionBackdrop cterm=dim gui=dim
+  else
+    highlight default link GodaAnymotionBackdrop NonText
+  endif
+  highlight default link GodaAnymotionMatch Visual
+  " Kept when it has settings (of the user): :highlight default.
+  let id = synIDtrans(hlID('Function'))
+  let attrs = ['cterm=bold', 'gui=bold']
+  for [mode, key] in [['gui', 'guifg'], ['cterm', 'ctermfg']]
+    let fg = synIDattr(id, 'fg#', mode)
+    if fg !=# '' && fg !=# '-1'
+      call add(attrs, key . '=' . fg)
+    endif
+  endfor
+  execute 'highlight default GodaAnymotionLabel' join(attrs)
 endfunction
 
-function! s:prompt(query) abort
+" CmdlineChanged of the input() of a jump: the line is the query, but for an
+" upper case letter typed last, which chooses the target of that label (and
+" ends the input) or, not a label shown, is taken back.
+function! s:changed() abort
+  let j = s:jump
+  if empty(j) || j.error !=# '' || !empty(j.chosen)
+    return
+  endif
+  let line = getcmdline()
+  if line ==# j.line
+    return
+  endif
+  call j.log('key', #{line: line, before: j.line})
+  try
+    let last = strcharpart(line, strchars(line) - 1)
+    if strcharpart(line, 0, strchars(line) - 1) ==# j.line && last =~# '^\u$'
+      let target = s:by_label(j.state.targets, last)
+      if !empty(target)
+        let j.chosen = target
+        call feedkeys("\<CR>", 'n')
+      else
+        call setcmdline(j.line)
+      endif
+      return
+    endif
+    let j.line = line
+    let j.state.query = tolower(line)
+    let t = reltime()
+    let j.state.targets = s:update(j.engine, j.items, j.unit, j.state, j.labels)
+    call j.log('match', #{query: j.state.query, targets: len(j.state.targets),
+          \ labelled: len(filter(copy(j.state.targets), 'v:val.label !=# ""')),
+          \ best: map(j.state.targets[:4], '#{lnum: v:val.lnum, col: v:val.col,'
+          \   . ' label: v:val.label, score: v:val.score}'),
+          \ ms: j.ms(t)})
+    call goda_anymotion#internal#render#draw(j.render, j.state.targets)
+    call s:redraw_cmdline()
+  catch
+    let j.error = v:exception
+    call j.log('error', #{exception: v:exception, throwpoint: v:throwpoint,
+          \ goda: s:goda_log()})
+    " Not <Esc>: from feedkeys() it would enter the line, as 'cpoptions' x.
+    call feedkeys("\<C-c>", 'n')
+  endtry
+endfunction
+
+let s:jump = {}
+
+" Redraw the screen while on the command line. In Neovim with 'cmdheight' 0
+" a :redraw there leaves the cursor of the command line where it was (one
+" cell to the right of an empty line after <BS>), and the blank lines that
+" input() run by a command shows above the prompt: draw the line and the
+" cursor again.
+function! s:redraw_cmdline() abort
   redraw
-  echohl Question
-  echon 'anymotion> '
-  echohl None
-  echon a:query
-endfunction
-
-function! s:printable(c) abort
-  return strchars(a:c) == 1 && a:c !~# '^[\x00-\x1f\x7f]' && a:c[0] !=# "\x80"
+  if has('nvim')
+    call setcmdline(getcmdline(), getcmdpos())
+    call nvim__redraw(#{cursor: v:true, flush: v:true})
+  endif
 endfunction
 
 " Match the query and label the targets.
@@ -233,7 +298,11 @@ function! s:cleanup(render) abort
     endtry
   endif
   redraw
-  echo ''
+  " Clear the prompt left on the command line; not with 'cmdheight' 0,
+  " where an echo would ask for hit-enter.
+  if &cmdheight > 0
+    echo ''
+  endif
 endfunction
 
 function! s:error(msg) abort

@@ -14,7 +14,8 @@ function! s:reset(lines) abort
 endfunction
 
 function! s:jump(keys, ...) abort
-  call feedkeys(a:keys, 'n')
+  " As typed ("t"): <Esc> from the typeahead would enter the command line.
+  call feedkeys(a:keys, 'nt')
   return goda_anymotion#jump(a:0 ? a:1 : {})
 endfunction
 
@@ -81,6 +82,43 @@ function! s:test_other_window() abort
   call win_gotoid(first)
   call s:jump("zebr\<CR>", #{winids: [first]})
   call s:check('current only', win_getid(), first)
+endfunction
+
+if has('nvim')
+  " A floating window can be jumped to, and what it covers cannot.
+  function! s:test_floating_window() abort
+    call s:reset(['zebra here', 'and more'])
+    let base = win_getid()
+    let buf = nvim_create_buf(v:false, v:true)
+    call nvim_buf_set_lines(buf, 0, -1, v:true, ['zebu in float'])
+    let float = nvim_open_win(buf, v:false, #{relative: 'editor', row: 0, col: 0,
+          \ width: 20, height: 1, border: 'single'})
+    call cursor(2, 1)
+    " zebra is under the float: the only target is zebu.
+    call s:jump("zeb\<CR>")
+    call s:check('to the float', [win_getid(), getpos('.')[1:2]], [float, [1, 1]])
+    " And back.
+    call nvim_win_set_config(float, #{relative: 'editor', row: 5, col: 30})
+    call s:jump("zebr\<CR>")
+    call s:check('from the float', [win_getid(), getpos('.')[1:2]], [base, [1, 1]])
+    call nvim_win_close(float, v:true)
+  endfunction
+endif
+
+" A wrapped line cut at the bottom of the window: what is shown of it.
+function! s:test_partial_last_line() abort
+  call s:reset(map(range(1, winheight(0) - 4), '"line " . v:val')
+        \ + [repeat('filler ', 40) . 'tail' . repeat(' filler', 200) . ' hidden'])
+  set wrap display=lastline
+  normal! gg
+  let cut = len(getline(1, '$')) " the last line
+  call s:check('cut', screenpos(win_getid(), cut, 1).row > 0, 1)
+  call s:check('beyond w$', line('w$') < cut, 1)
+  call s:jump("tail\<CR>")
+  call s:check('shown part', getpos('.')[1:2], [cut, 281])
+  normal! gg
+  call s:check('hidden part', s:jump("hidden\<CR>"), 0)
+  set nowrap display&
 endfunction
 
 function! s:test_fold() abort
@@ -182,13 +220,23 @@ function! s:test_cleanup() abort
   endif
 endfunction
 
+function! s:test_cmdline_mapping() abort
+  " The query is read on the command line: its mappings work.
+  call s:reset(s:text)
+  cnoremap <buffer> <C-x> qux
+  call feedkeys("\<C-x>\<CR>", 't')
+  call goda_anymotion#jump()
+  call s:check('mapping', getpos('.')[1:2], [3, 8])
+  cunmap <buffer> <C-x>
+endfunction
+
 function! s:test_log() abort
   call s:reset(s:text)
   let g:goda_anymotion#log = tempname()
   call s:jump("qux\<CR>")
   let events = map(readfile(g:goda_anymotion#log), 'json_decode(v:val).event')
   call s:check('events', events,
-        \ ['start', 'items', 'begin', 'key', 'match', 'key', 'match', 'key', 'match', 'key', 'end'])
+        \ ['start', 'items', 'begin', 'key', 'match', 'key', 'match', 'key', 'match', 'input', 'end'])
   let last = json_decode(readfile(g:goda_anymotion#log)[-1])
   call s:check('end', [last.moved, last.query, last.cursor], [1, 'qux', [3, 8]])
   call delete(g:goda_anymotion#log)
@@ -210,7 +258,8 @@ if has('nvim')
       return matchfuzzypos(a:items, a:query, a:opts)
     endfunction
     call s:jump("qux\<CR>", #{engine: function('s:recording')})
-    call s:check('while jumping', s:heights, [1, 1, 1])
+    " Not changed while jumping: the windows keep their size.
+    call s:check('while jumping', s:heights, [0, 0, 0])
     call s:check('restored', &cmdheight, 0)
     call s:check('cmdheight 0', getpos('.')[1:2], [3, 8])
     set cmdheight=1
@@ -218,28 +267,58 @@ if has('nvim')
 endif
 
 " With $GODA_ANYMOTION_GODA (goda.vim) and $GODA_ANYMOTION_BIN (a binary built
-" from config/), the engine goda:kasane.
+" from test/goda), the engine goda:substr.
 if $GODA_ANYMOTION_GODA !=# '' && $GODA_ANYMOTION_BIN !=# ''
   execute 'set runtimepath+=' . fnameescape($GODA_ANYMOTION_GODA)
   let g:goda_anymotion#binary = $GODA_ANYMOTION_BIN
 
-  function! s:test_goda_kasane() abort
-    call s:reset(['foo bar', 'abc かんたんに探す', 'kantan'])
-    " Romaji matches kana: the label is on the start of the match.
-    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
-    call s:check('kasane', getpos('.')[1:2], [3, 1])
-    call s:reset(['foo bar', 'abc かんたんに探す'])
-    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
-    call s:check('kasane kana', getpos('.')[1:2], [2, 5])
+  function! s:test_goda_engine() abort
+    call s:reset(['foo bar', 'abc かんたんに探す', 'bar'])
+    " A line engine: the label is on the start of the match.
+    call s:jump("bar\<CR>", #{engine: 'goda:substr'})
+    call s:check('goda', getpos('.')[1:2], [1, 5])
+    call s:reset(['foo', 'abc かんたんに探す'])
+    call s:jump("かんたん\<CR>", #{engine: 'goda:substr'})
+    call s:check('goda kana', getpos('.')[1:2], [2, 5])
     call s:check('goda running', goda#is_running('anymotion'), 1)
   endfunction
 
-  function! s:test_goda_log() abort
-    call s:reset(['foo bar', 'kantan'])
+  " Each place of a line in the positions is a target.
+  function! s:test_goda_matches_in_a_line() abort
+    call s:reset(['foo xx foo yy foo'])
     let g:goda_anymotion#log = tempname()
-    call s:jump("kantan\<CR>", #{engine: 'goda:kasane'})
+    call s:jump("foo\<Esc>", #{engine: 'goda:substr'})
+    let counts = map(filter(map(readfile(g:goda_anymotion#log), 'json_decode(v:val)'),
+          \ 'v:val.event ==# "match"'), 'v:val.targets')
+    call s:check('targets', counts[-1], 3)
+    call delete(g:goda_anymotion#log)
+    unlet g:goda_anymotion#log
+  endfunction
+
+  " g:goda_anymotion#engine_params reaches the engine as it is.
+  function! s:test_goda_params() abort
+    call s:reset(['foo', 'かんたん'])
+    let g:goda_anymotion#engine_params = #{replace: #{ka: 'か', nn: 'ん', ta: 'た'}}
+    call s:jump("kanntann\<CR>", #{engine: 'goda:substr'})
+    call s:check('params', getpos('.')[1:2], [2, 1])
+    " params of jump() win.
+    call s:reset(['foo', 'かんたん'])
+    call s:jump("kanntann\<CR>", #{engine: 'goda:substr', params: {}})
+    call s:check('no params', getpos('.')[1:2], [1, 1])
+    " Params the engine refuses: shown before any key is read, no jump.
+    messages clear
+    let g:goda_anymotion#engine_params = #{replace: 'x'}
+    call s:check('refused', goda_anymotion#jump(#{engine: 'goda:substr'}), 0)
+    call s:check('message', execute('messages') =~# 'params.replace must be', 1)
+    unlet g:goda_anymotion#engine_params
+  endfunction
+
+  function! s:test_goda_log() abort
+    call s:reset(['foo bar', 'baz'])
+    let g:goda_anymotion#log = tempname()
+    call s:jump("baz\<CR>", #{engine: 'goda:substr'})
     let last = json_decode(readfile(g:goda_anymotion#log)[-1])
-    call s:check('stderr of goda', match(last.goda, 'kasane: loaded') >= 0, 1)
+    call s:check('stderr of goda', match(last.goda, 'substr: ready') >= 0, 1)
     call delete(g:goda_anymotion#log)
     unlet g:goda_anymotion#log
   endfunction

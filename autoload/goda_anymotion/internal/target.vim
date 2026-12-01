@@ -68,13 +68,15 @@ function! s:runs(text, positions) abort
 endfunction
 
 " The targets shown on the screen, with their screen position: not those
-" scrolled out horizontally, cut at the end of the window, or concealed.
+" scrolled out horizontally, cut at the end of the window, concealed, or
+" under a floating window.
 function! s:visible(targets) abort
   let result = []
   let conceal = {}
+  let floats = s:floats()
   for t in a:targets
     let pos = screenpos(t.winid, t.lnum, t.col)
-    if pos.row == 0
+    if pos.row == 0 || s:covered(floats, t.winid, pos.row, pos.col)
       continue
     endif
     if !has_key(conceal, t.winid)
@@ -88,6 +90,46 @@ function! s:visible(targets) abort
     call add(result, t)
   endfor
   return result
+endfunction
+
+" The floating windows of the tab page shown (Neovim): #{winid, zindex, top,
+" left, bottom, right}, the screen cells they take with their border.
+function! s:floats() abort
+  if !has('nvim')
+    return []
+  endif
+  let floats = []
+  for winid in gettabinfo(tabpagenr())[0].windows
+    let config = nvim_win_get_config(winid)
+    if get(config, 'relative', '') ==# '' || get(config, 'hide', v:false)
+      continue
+    endif
+    let [top, left] = win_screenpos(winid)
+    let border = !empty(get(config, 'border', [])) && get(config, 'border', '') isnot# 'none'
+    call add(floats, #{winid: winid, zindex: get(config, 'zindex', 50),
+          \ top: top - border, left: left - border,
+          \ bottom: top + winheight(winid) - 1 + border,
+          \ right: left + winwidth(winid) - 1 + border})
+  endfor
+  return floats
+endfunction
+
+" The cell (row, col) of {winid} is under a floating window above it.
+function! s:covered(floats, winid, row, col) abort
+  let z = 0
+  for f in a:floats
+    if f.winid == a:winid
+      let z = f.zindex
+    endif
+  endfor
+  for f in a:floats
+    if f.winid != a:winid && f.zindex >= z
+          \ && a:row >= f.top && a:row <= f.bottom
+          \ && a:col >= f.left && a:col <= f.right
+      return 1
+    endif
+  endfor
+  return 0
 endfunction
 
 function! s:concealed(t) abort

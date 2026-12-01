@@ -175,9 +175,9 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 | 入力 | 動作 |
 |---|---|
 | 小文字・数字・記号・空白 | クエリに追加して再照合 |
-| ラベルの大文字 | ラベル選択(2 文字ラベルなら 1 文字目として保留) |
+| ラベルの大文字 | その候補へ移動 |
 | ラベルにない大文字 | 無視(ベルを鳴らす) |
-| `<BS>` / `<C-h>` | クエリかラベル保留を 1 文字戻す |
+| `<BS>` / `<C-h>` | クエリを 1 文字戻す |
 | `<C-w>` | クエリを空にする |
 | `<CR>` | 先頭(最もよい)候補へ移動 |
 | `<Esc>` / `<C-c>` / `<C-[>` | 取り消し |
@@ -192,11 +192,9 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 - **クエリが伸びてもラベルを付け替えない。** 前回と同じ候補がまだ残って
   いれば同じラベルを保つ(flash.nvim の挙動)。見ている途中でラベルが
   入れ替わると押し間違いが起きるため。
-- 候補がラベル数を超えたら 2 文字ラベルにする(fuzzy-motion の
-  `FuzzyMotionChar` / `FuzzyMotionSubChar` と同じ)。1 文字目を押した時点で
-  その接頭辞を持つ候補だけを残して 2 文字目を表示する。
-- 2 文字ラベルの 1 文字目を押した後に小文字を打ったら、保留を捨てて
-  クエリ入力に戻る。
+- **ラベルは常に 1 文字。** 候補がラベル数を超えたら、並び順の上位から
+  ラベル数までに絞り、残りは表示しない(決定)。クエリを打ち足して
+  絞り込めば、隠れていた候補が上位に入ってくる。2 文字ラベルは使わない。
 
 ### 5.4 大文字とクエリの衝突
 
@@ -224,7 +222,6 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 | `GodaAnymotionBackdrop` | `Comment` | 対象範囲を暗くする |
 | `GodaAnymotionMatch` | `Search` | 一致した文字 |
 | `GodaAnymotionLabel` | `IncSearch` 相当 | 1 文字目のラベル |
-| `GodaAnymotionLabelSub` | `Label` | 2 文字目以降のラベル |
 | `GodaAnymotionPrompt` | `Question` | プロンプト |
 
 - **Neovim**: 名前空間を 1 つ作り、ラベルは `virt_text_pos = 'overlay'` の
@@ -239,10 +236,11 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 
 ### 5.6 マルチバイト・表示幅・折り畳み・conceal
 
-- **位置の単位を統一する。** 内部の列は「1 始まりのバイト位置」に揃える。
-  `matchfuzzypos()` は文字インデックスを返すので組み込みアダプタで
-  `byteidx()` を使って変換する。goda エンジンは項目テキスト内の
-  バイトオフセットを返す取り決めにする(kasane の Highlight がそのまま使える)。
+- **位置の単位は `matchfuzzypos()` に合わせる(決定)。** エンジンが返す
+  一致位置は項目テキスト内の 0 始まりの**文字インデックス**。kasane の
+  ようにバイトで返すエンジンは、ラップする側(kasane アダプタ)で文字
+  インデックスに直す。コアは描画とジャンプの直前に `byteidx()` で
+  バッファのバイト列に直す。
 - **全角文字にラベルを重ねる。** 幅 2 の文字の上に 1 文字のラベルを
   overlay すると半分だけ残るので、ラベルの後ろに空白を足して幅を合わせる
   (`strdisplaywidth()` で判定)。タブも同様に表示幅で扱う。
@@ -276,27 +274,35 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 
 ## 6. エンジンインターフェース
 
-### 6.1 共通の形
+### 6.1 共通の形: `matchfuzzypos()` と同じ(決定)
+
+エンジンの `match` は `matchfuzzypos({list}, {str}, #{key: 'text'})` と
+同じ引数と戻り値を持つ。
 
 ```
-入力:  items  : list<string>   項目のテキスト (5.1)
-       query  : string         小文字化済みのクエリ
-       ctx    : dict           {unit, session, ...}
-出力:  list<{idx, score, ranges}>
-       idx    : items の 0 始まりの番号
-       score  : 大きいほどよい (数値)
-       ranges : [[start, end], ...]  テキスト内のバイトオフセット, end は含まない
+match(items, query, ctx) -> [matched, positions, scores]
+
+items     : list<dict>         各要素は少なくとも {text: string} を持つ (5.1)
+query     : string             小文字化済みのクエリ
+ctx       : dict               {unit, session, opts}
+matched   : list<dict>         一致した items の要素 (同じ辞書をそのまま返す)
+positions : list<list<number>> 各 matched の一致位置。text 内の 0 始まりの
+                               文字インデックス
+scores    : list<number>       大きいほどよい
 ```
 
-- 出力の順番は問わない(コアが `score` で並べる)。
-- `unit: 'line'` のエンジンは 1 項目に複数の `ranges` を返してよく、
-  **各 range の先頭がそれぞれジャンプ先**になる。`'word'` のエンジンでは
-  ジャンプ先は項目の先頭で、`ranges` はハイライトだけに使う。
+- 3 つのリストは同じ長さで同じ順番。順番そのものは問わない(コアが
+  `scores` で並べ直す)。
+- `matched` の要素は `items` の辞書そのもの(コピーしない)。コアは辞書に
+  入れておいた `idx` で元の候補を引く。
+- `unit: 'word'` ではジャンプ先は項目の先頭で、`positions` はハイライト
+  だけに使う。`unit: 'line'` では `positions` の**連続した文字の並びの
+  先頭それぞれ**がジャンプ先になる。
 - エンジン辞書は次のキーを持つ。`match` 以外は省略できる。
 
 ```vim
 #{
-  \ match: Funcref(items, query, ctx) -> list,
+  \ match: Funcref(items, query, ctx) -> [matched, positions, scores],
   \ begin: Funcref(items, ctx) -> any,   " 候補が決まった時に 1 回
   \ end:   Funcref(ctx),                 " ジャンプ終了時に 1 回
   \ unit:  'word',                       " 既定の unit
@@ -309,13 +315,11 @@ goda エンジンはこれでセッション ID を受け渡す。
 ### 6.2 組み込み: `builtin:matchfuzzypos`
 
 ```vim
-let [strs, pos, scores] = matchfuzzypos(items, query)
+return matchfuzzypos(a:items, a:query, #{key: 'text'})
 ```
 
-`matchfuzzypos()` は一致した文字列そのものを返すので、元の番号を
-保つために `items` を `{text, idx}` の辞書のリストにして `key: 'text'` で
-呼ぶ。`pos` (文字インデックス) を `byteidx()` でバイトに直し、連続する
-位置を `[start, end]` の範囲にまとめる。依存なし、Vim/Neovim 共通。
+インターフェースが `matchfuzzypos()` そのものなので、変換は要らない。
+依存なし、Vim/Neovim 共通。
 
 ### 6.3 Vim script / Lua 関数
 
@@ -358,10 +362,11 @@ type Item struct {
 	Text  string
 }
 
+// Match は matchfuzzypos() の 1 要素に当たる。
 type Match struct {
-	Index  int       `json:"idx"`
-	Score  float64   `json:"score"`
-	Ranges [][2]int  `json:"ranges"` // バイトオフセット
+	Index     int     // Item.Index
+	Positions []int   // Text 内の 0 始まりの文字(rune)インデックス
+	Score     float64 // 大きいほどよい
 }
 
 // Engine は 1 回のジャンプごとに Session を作る。
@@ -409,7 +414,9 @@ call goda_anymotion#setup(#{engine: 'goda:kasane'})
   `Source.Replace(ReplaceAtomic, items)` で中身を入れ替える
   (`Item.Key` は項目番号の文字列、フィールドは `"text"` 1 つ)。
 - `Match`: `Engine.Search(ctx, query)`。`ErrSuperseded` は空の結果として返す。
-  `Result.Highlights` の `[Start, End)` がそのまま `Ranges` になる。
+  `Result.Highlights` のバイト範囲 `[Start, End)` を、ここで文字
+  (rune)インデックスの列に直して `Positions` にする。スコアは
+  `Tier` と `Cost` から作る(小さいほどよいので符号を反転する)。
 - `unit` の既定は `'line'`。kasane は一致範囲を返すので、行単位で渡すと
   日本語の「単語」を切り出す正規表現が要らない。
 - `ResultLimit` は画面上の候補数より大きく取る(既定 50 では足りない)。
@@ -479,14 +486,15 @@ docs/design.md                         この文書
 1. **Vim/Neovim 両対応の描画差**: Vim には文字に重ねる仮想テキストが無いので
    popup を使う(5.5)。
 2. **位置の単位**: `matchfuzzypos()` は文字単位、kasane はバイト単位。
-   インターフェースはバイトに統一(5.6, 6.1)。
+   インターフェースは `matchfuzzypos()` の形と文字単位に合わせ、kasane は
+   アダプタで変換する(決定。5.6, 6.1)。
 3. **全角文字・タブの表示幅**: ラベルの幅合わせ(5.6)。
 4. **折り畳み・conceal・nowrap の横スクロール・wrap の末尾省略**: 見えて
    いない位置を候補から除く(5.1, 5.6)。
 5. **大文字ラベルとクエリの衝突**: クエリは大文字を含められず
    smartcase 不可。ラベルは大文字のみに制限(5.4)。
 6. **ラベルの安定性**: クエリが伸びても同じ候補には同じラベル(5.3)。
-7. **ラベル不足**: 2 文字ラベル(5.3)。
+7. **ラベル不足**: 2 文字ラベルは使わず、上位の候補だけに絞る(決定。5.3)。
 8. **jumplist**: 移動先ウィンドウで `m'`(5.7)。
 9. **ハイライトの設定**: `default link` とカラースキーム変更への追従(5.5)。
 10. **goda エンジンの通信コスト**: kasane 自体は同じバイナリ内だが、エディタ
@@ -525,7 +533,7 @@ docs/design.md                         この文書
 1. collect + builtin エンジン + Neovim 描画 + 入力ループ(現在のウィンドウ)
 2. 全ウィンドウ対応と jump、jumplist
 3. Vim の popup 描画
-4. ラベルの安定化と 2 文字ラベル
+4. ラベルの安定化
 5. Go の `anymotion` パッケージと goda エンジン
 6. kasane アダプタ(別モジュール)と設定モジュールのひな形
 7. ドキュメントと e2e テスト

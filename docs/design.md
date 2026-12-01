@@ -1,174 +1,226 @@
 # goda-anymotion.vim 設計
 
-状態: 確定 (2026-12-01)。10 章の未決事項のうち 17〜19 は決定済み。
+状態: 改訂 2 (2026-12-01)。API を Vim のやり方に沿って作り直した。
+変更点は 11 章にまとめた。最初の実装 (commit 9cd7806) は改訂 1 の API の
+ままで、この文書にはまだ合っていない。
 
-fuzzy-motion.vim の代わりになる、画面に見えている任意の位置へ飛ぶプラグイン。
-小文字で絞り込み、大文字のラベルで移動する操作は fuzzy-motion.vim と同じにし、
-API は leap.nvim と flash.nvim に寄せる。照合エンジンは差し替えられる。
+fuzzy-motion.vim の代わりになるプラグイン。画面に見えている任意の位置へ
+飛ぶ。小文字で絞り込み、大文字のラベルで移動する操作は fuzzy-motion.vim と
+同じ。照合エンジンは差し替えられる。
 
 ## 1. 目標と範囲
 
 MVP に入れるもの:
 
-- 見えているすべてのウィンドウ(分割を含む)を対象にした 1 つのジャンプ
-- 小文字(と数字・記号)でクエリを入力して絞り込み、大文字のラベルで移動
-- エンジンの差し替え。既定は Vim 組み込みの `matchfuzzypos()`
-  (依頼文の「fuzzymatchpos」はこの関数のこととして扱う)。goda のプラグイン
-  バイナリに組み込んだエンジン(goda-kasane)も使える
+- 通常モードからのジャンプ 1 つ。対象は見えているウィンドウ (分割を含む)
+- 小文字・数字・記号でクエリを打って絞り、大文字のラベルで移動する
+- エンジンの差し替え。エンジンは関数 (既定は `matchfuzzypos()`) か、
+  goda のバイナリに組み込んだもの (goda-kasane など) のどちらか
 - Vim と Neovim の両対応
-- 既定のキーマップも Ex コマンドも置かない。入口は autoload 関数だけ
 
-MVP に入れないもの(後で足せるように API の形だけ考えておく):
+MVP に入れないもの:
 
-- オペレータ待ちモードとビジュアルモード(`d{motion}` などのモーション)
-- flash.nvim のリモートアクション、検索 (`/`) との統合、Treesitter
-- leap の 2 文字ジャンプのような別モード
-- Telescope 等との連携
+- オペレータ待ちモードとビジュアルモード (モーションとしての利用)。
+  flash.nvim のリモートアクションや検索との統合、leap の 2 文字ジャンプの
+  ような別モードも入れない。オペレータ待ちとビジュアルの扱いは 10.3 で
+  方針だけ決める
+
+決定済みの方針:
+
+- Ex コマンド、`<Plug>` マッピング、`plugin/` スクリプト、既定のキー
+  マップは置かない。入口は autoload 関数だけ
+- `setup()` は置かない。設定はグローバル変数で持つ
+- goda.vim を前提にする。goda が使えない場合への代替は考えない
+- 候補が 1 つになっても自動では飛ばない。ラベル用の前置キーは置かない
+- ラベルは常に 1 文字。ラベルより候補が多ければ、上位の候補だけに絞る
+- エンジンの形は `matchfuzzypos()` そのもの。位置は文字インデックスで返す
 
 ## 2. 前提として確認したこと
 
-- goda.vim はプラグインを Go プログラムとして 1 つのバイナリにビルドし、
-  エディタはそのバイナリを子プロセスとして起動して標準入出力で話す
-  (Neovim は msgpack-rpc、Vim は JSON チャネル)。拡張は実行時に読み込まず、
-  利用者の設定モジュール (`main.go`) が import してビルド時に固定する。
-- `goda#configured#new()` が「利用者の設定モジュールからバイナリをビルドし、
-  無ければ/古ければ自動でビルドして起動する」流れをまとめて提供している
-  (goda-cmp.vim と同じ形)。
-- goda-kasane は kasane を cgo で静的リンクした Go パッケージ。
-  `Source.Replace` / `Upsert` で項目を入れ、`Engine.Search` でクエリごとの
-  結果(ハイライト範囲はバイトオフセット)を得る。対応は linux/amd64,
-  linux/arm64, darwin/arm64。Migemo 辞書は同梱していない。
-- `matchfuzzypos()` は Vim 8.2.1665 以降と Neovim の両方にあり、一致位置を
-  **文字インデックス**で返す(バイトではない)。
-
-ここから分かる重要な点が 1 つある。goda 経由のエンジンも「通信なし」ではない。
-kasane はバイナリに直接リンクされるので kasane 用の別プロセスや stdio
-サーバーは要らないが、Vim/Neovim と goda バイナリの間ではキー入力ごとに
-1 往復の RPC が起きる。設計ではこの往復を 1 キー 1 回に抑え、候補の送信は
-ジャンプ開始時の 1 回だけにする(5 章)。
+- goda.vim は、プラグインを Go プログラムとして 1 つのバイナリに
+  ビルドする。エディタはそのバイナリを子プロセスとして起動し、標準
+  入出力で話す。Neovim は msgpack-rpc、Vim は JSON チャネルを使う。拡張は
+  実行時に読み込まない。利用者の設定モジュール (`main.go`) が import して、
+  ビルドの時点で固定する。
+- `goda#configured#new()` は、利用者の設定モジュールからバイナリを
+  ビルドして起動する流れをまとめたもの。goda-cmp.vim と同じ形で、
+  `g:goda_anymotion#config_dir`、`g:goda_anymotion#binary`、
+  `goda_anymotion#build()` を使う。
+- goda-kasane は kasane を cgo で静的リンクした Go パッケージ。一致位置は
+  バイト範囲で返す。対応は linux/amd64、linux/arm64、darwin/arm64。
+- `matchfuzzypos()` は Vim 8.2.1665 以降と Neovim の両方にある。一致位置は
+  文字インデックスで返す。クエリの空白は語の区切りとして扱い、各語を
+  順不同で照合する。
+- goda エンジンでも通信はゼロにならない。kasane は同じバイナリに
+  リンクされるが、エディタとバイナリの間ではキー入力ごとに 1 往復の
+  RPC が起きる。そのため候補のテキストはジャンプの開始時に 1 回だけ送る。
 
 ## 3. 全体構成
 
 ```
 ┌──────────── Vim / Neovim ────────────────────────────┐
-│ goda_anymotion#jump(opts)                            │
-│   1. collect   見えているウィンドウから候補を集める  │
-│   2. loop      getcharstr() でキーを読む             │
-│        小文字 → クエリ更新 → engine.match()          │
-│        大文字 → ラベル選択 → jump                    │
-│   3. render    ラベルと一致箇所を描く                │
-│   4. jump      win_gotoid() + cursor()               │
+│ goda_anymotion#jump([{opts}])                        │
+│   1. 対象ウィンドウと候補 (項目) を集める            │
+│   2. getcharstr() でキーを読む                       │
+│        小文字など → クエリ更新 → エンジンで照合      │
+│        大文字     → そのラベルの位置へ移動           │
+│   3. 一致箇所とラベルを描く                          │
 │                                                      │
-│ エンジン層 (共通インターフェース)                     │
-│   ├ Funcref / Lua 関数      既定は matchfuzzypos     │
-│   └ goda:<name>             goda#request() 経由      │
+│ エンジン                                             │
+│   ├ 関数 (Funcref / 関数名 / Lua 関数)               │
+│   │   既定は function('matchfuzzypos')               │
+│   └ 'goda:<name>'  goda#request() 経由               │
 └────────────────────────────────┬─────────────────────┘
                                  │ goda (JSON / msgpack-rpc)
 ┌────────────────────────────────▼─────────────────────┐
 │ 利用者の設定モジュールからビルドしたバイナリ          │
 │   anymotion.Plugin(engines)  ← このリポジトリの Go   │
-│     └ "kasane": goda-kasane (cgo, 静的リンク)        │
+│     └ "kasane": engine/kasane (goda-kasane, cgo)     │
 └──────────────────────────────────────────────────────┘
 ```
 
-方針:
-
-- **goda.vim を前提にする(決定)。** goda.vim は必須の依存で、goda が
-  使えない場合(未インストール、未ビルド、非対応 OS)への代替は用意しない。
-- **入力ループと描画は Vim script で書く。** キーを読むことと画面に描くことは
-  どちらにしてもエディタ側の仕事で、Go に置くとキーごとの往復が増えるだけ
-  なので。既定の `matchfuzzypos()` もエディタ内で完結し、バイナリを起動しない。
-- 描画だけはエディタごとに分ける(Neovim は extmark、Vim は popup)。
-- Neovim 向けに Lua の薄いラッパーを置き、Lua 関数をエンジンとして渡せる
-  ようにする。
+入力ループと描画は Vim script で書く。キーを読むことも画面に描くことも
+エディタ側の仕事で、Go に移してもキーごとの往復が増えるだけだからだ。
+関数エンジンはエディタの中で完結し、バイナリを起動しない。
 
 ## 4. 公開 API
 
-名前は goda のエコシステムに合わせて `goda_anymotion` を接頭辞にする
-(`goda#configured#new('anymotion')` が `goda_anymotion#build()` などを
-前提にしているため)。
+### 4.1 関数
 
-### 4.1 Vim script
+公開するのは次の 2 つだけ。
 
 ```vim
-" 既定値の設定(何度呼んでもよい。後の呼び出しが上書き)
-call goda_anymotion#setup(#{
-      \ engine: function('matchfuzzypos'),
-      \ labels: 'ASDFGHJKLQWERTYUIOPZXCVBNM',
-      \ })
-
-" ジャンプ。opts は setup() の値をこの呼び出しだけ上書きする
-call goda_anymotion#jump()
-call goda_anymotion#jump(#{windows: 'current'})
-
-" エンジンの登録
-call goda_anymotion#engine#register('mine', #{
-      \ match: function('s:match'),
-      \ unit: 'word',
-      \ })
+goda_anymotion#jump([{opts}])  " 移動したら 1、しなければ 0 を返す
+goda_anymotion#build()         " goda エンジンのバイナリをビルドする (goda.vim の流儀)
 ```
 
-キーへの割り当ては利用者が書く:
+キーへの割り当ては利用者が書く。`<Cmd>` を使う形だけをサポートする。
+`:call ...<CR>` の形では、呼び出しがコマンドラインに表示されてしまう。
 
 ```vim
 nnoremap s <Cmd>call goda_anymotion#jump()<CR>
 ```
 
-**Ex コマンド、`<Plug>` マッピング、`plugin/` スクリプトは置かない(決定)。**
-すべて autoload に置き、最初の呼び出しで読み込む。ハイライトの既定値
-(`default link`)も最初の呼び出しで定義し、同時に `ColorScheme` の autocmd を
-登録する。
+`jump()` を呼ぶ `<Cmd>...<CR>` は、マッピングの最後に置くこと。
+`getcharstr()` は先行入力を読むので、後ろに続くキー (`<CR>zz` の `zz` など)
+はクエリとして読まれてしまう。`inputsave()` で先行入力を退避すると
+マクロや `feedkeys()` での利用が壊れるので、退避はしない。
 
-### 4.2 Lua (Neovim)
+Neovim の Lua からは `vim.fn['goda_anymotion#jump']()` で呼ぶ。Lua 用の
+ラッパーは置かない。
 
-```lua
-require('goda_anymotion').setup({ engine = 'goda:kasane' })
-vim.keymap.set('n', 's', function() require('goda_anymotion').jump() end)
-
--- Lua 関数をエンジンにする
-require('goda_anymotion').jump({
-  engine = function(items, query, ctx) ... end,
-})
-```
-
-Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua 関数の
-エンジンは Lua 側の表に登録し、Vim script からは `v:lua` 経由で呼ぶ。
-
-### 4.3 オプション
+### 4.2 `{opts}` (呼び出しごとの引数)
 
 | キー | 既定値 | 意味 |
 |---|---|---|
-| `engine` | `function('matchfuzzypos')` | Funcref、Lua 関数、エンジン辞書、登録名、`'goda:<name>'` |
-| `windows` | `'visible'` | `'visible'`: 現在のタブページの通常ウィンドウ全部。`'current'`: 現在のウィンドウのみ |
-| `labels` | `'ASDFGHJKLQWERTYUIOPZXCVBNM'` | ラベル文字。大文字のみ許す(5.4) |
-| `unit` | エンジンの既定 | `'word'` か `'line'`(5.1) |
-| `word_patterns` | fuzzy-motion と同等 | `unit: 'word'` のときの単語の正規表現(Vim 正規表現) |
-| `min_query` | `1` | これより短いクエリではラベルを出さない |
-| `sort` | `'score'` | ラベル順。`'score'` か `'distance'`(カーソルからの距離) |
-| `jumplist` | `v:true` | 移動前に jumplist に積む |
-| `prompt` | `'anymotion> '` | コマンドラインに出すプロンプト |
+| `winids` | 現在のタブページの通常ウィンドウ (5.1) | 対象にするウィンドウ ID の List |
+| `engine` | `g:goda_anymotion#engine` | エンジン (6 章) |
+| `labels` | `g:goda_anymotion#labels` | ラベル文字 |
+| `unit` | 関数エンジンは `'word'`、goda エンジンは Go 側が決める | `'word'` か `'line'` (5.1) |
+
+- 知らないキーがあれば例外を投げる。綴りの間違いを黙って無視しないため。
+- `winids` に指定したウィンドウは、種類で除外しない。呼び出した人が
+  選んだものだからだ。ただし、現在のタブページにないウィンドウが
+  あれば例外を投げる (`win_id2tabwin()` で確かめる)。
+
+### 4.3 グローバル変数
+
+設定はこの 2 つだけ。どちらも既定値がある。
+
+| 変数 | 既定値 |
+|---|---|
+| `g:goda_anymotion#engine` | `function('matchfuzzypos')` |
+| `g:goda_anymotion#labels` | `'ASDFGHJKLQWERTYUIOPZXCVBNM'` |
+
+- 名前を `g:goda_anymotion#...` の形にする理由は 2 つある。1 つ目は、
+  goda.vim が決める `g:goda_anymotion#config_dir` と
+  `g:goda_anymotion#binary` と同じ形にそろうこと。2 つ目は、Funcref を
+  入れられること。`g:goda_anymotion_engine` のような名前は小文字で
+  始まるので、Funcref を入れると E704 になる。
+- プラグインはこれらに値を書かない。ジャンプのたびに
+  `get(g:, 'goda_anymotion#labels', 既定値)` で読む。`unlet` すれば既定値に
+  戻る。`get()` は autoload ファイルを読み込まないので、vimrc で値を
+  入れても起動は遅くならない。
+- 値の検査はジャンプのときに行う。設定した時点で検査する仕組みは
+  Vim にない。
+- `engine` に入れられるもの: Funcref、関数名の文字列 (`'operatorfunc'` と
+  同じ扱い)、`'goda:<name>'`。Neovim の `vim.g` は Lua 関数を持てない
+  ので、Lua 関数のエンジンは `jump()` の `engine` 引数で渡す。
+
+```vim
+let g:goda_anymotion#engine = 'goda:kasane'
+let g:goda_anymotion#labels = 'ASDFGHJKL'
+```
+
+```lua
+vim.g['goda_anymotion#engine'] = 'goda:kasane'
+vim.keymap.set('n', 's', function()
+  vim.fn['goda_anymotion#jump']({ engine = my_lua_engine })
+end)
+```
+
+### 4.4 ハイライト
+
+すべて `highlight default link` で定義する。定義はジャンプのたびに
+行う (何度実行しても結果は同じで、安い)。こうすると `:colorscheme` の後も
+定義が戻るので、`ColorScheme` の autocmd も augroup も要らない。
+
+| グループ | 既定のリンク先 | 用途 |
+|---|---|---|
+| `GodaAnymotionBackdrop` | `Comment` | 対象ウィンドウを暗くする |
+| `GodaAnymotionMatch` | `Search` | 一致した文字 |
+| `GodaAnymotionLabel` | `IncSearch` | ラベル |
+
+プロンプトは `Question` で表示し、専用のグループは作らない。
+
+### 4.5 エラー
+
+- 引数やグローバル変数が不正なときは、例外を投げる。
+  例: `throw 'goda_anymotion: labels must be ...'`。
+  スクリプトから捕まえられるようにするため。接頭辞は autoload の名前に
+  そろえる。
+- ジャンプ中にエンジンや goda が失敗したときは、例外を投げない。後始末を
+  してから `[goda_anymotion] ...` を `ErrorMsg` で `echomsg` し、0 を返す。
+  例: 未知の goda エンジン、バイナリがない、エンジンが不正な値を返した。
+  マッピングから直接呼んだ関数が例外を投げると、E605 とスタックが
+  表示されてしまうため。
+- 後始末は手順ごとに独立させる。描画の消去に失敗しても、エンジン側の
+  後始末は必ず行う。
+
+### 4.6 置かないもの
+
+- `setup()`、設定を読み出す関数、エンジンの登録関数
+- Lua ラッパー
+- `User` の autocmd イベント。`jump()` は同期的に動いて戻り値を返すので、
+  呼んだ側がそのまま後の処理を書ける
+- 内部の autoload 関数は `goda_anymotion#internal#...` の下に置く。
+  ヘルプに載せるのは 4.1 の 2 つの関数と、4.3 の変数だけ
 
 ## 5. 動作の詳細
 
-### 5.1 候補の収集 (collect)
+### 5.1 対象ウィンドウと候補
 
-1. 対象ウィンドウを列挙する。`'visible'` なら `gettabinfo()` のウィンドウの
-   うち、Neovim の floating window (`nvim_win_get_config().relative != ''`)
-   と Vim の popup を除く。`focusable` でないもの、`'buftype'` が
-   `terminal` で端末ジョブ実行中のものも除く。
-2. 各ウィンドウの `line('w0')` から `line('w$')` を `getbufline()` で読む。
-   閉じた折り畳み (`foldclosed()`) の中の行は飛ばす(5.6)。
-3. `unit` に応じて項目 (item) を作る。
-   - `word`: `word_patterns` の各パターンで `matchstrpos()` を回し、
-     単語ごとに 1 項目。fuzzy-motion と同じ考え方。`matchfuzzypos()` は
-     行全体に当てると離れた文字を拾ってしまうので既定はこちら。
-   - `line`: 1 行 1 項目。kasane のように一致範囲を正しく返すエンジン向け。
-     一致範囲の先頭がジャンプ先になる。
-4. 項目は `{text, winid, lnum, col}` を持つ (col は 1 始まりのバイト位置)。
-   エンジンには `text` の一覧と通し番号だけを渡す。
-
-`'nowrap'` で横にスクロールしているウィンドウでは、画面外の列にある候補を
-除く (`winsaveview().leftcol` と表示幅で判定)。
+1. `winids` が無ければ、現在のタブページのウィンドウから次のものを除いた
+   全部を対象にする。現在のウィンドウを先頭にする。
+   - Neovim の floating window と、`focusable` でないもの
+   - Vim の popup
+   - 端末ジョブが実行中の terminal バッファ
+2. コマンドラインウィンドウの中 (`getcmdwintype() !=# ''`) では、現在の
+   ウィンドウだけを対象にする。そこから他のウィンドウへは `win_gotoid()`
+   で移れない (E11)。
+3. 対象ウィンドウは 1 回だけ数え、候補の収集にも描画にも同じリストを使う。
+4. 各ウィンドウの `line('w0')` から `line('w$')` までを読む。閉じた
+   折り畳みの中の行は飛ばす。
+5. `unit` に応じて項目を作る。
+   - `'word'`: 単語ごとに 1 項目。単語の切り出し方は fuzzy-motion と同じ
+     考え方で、英数字の並びと、非 ASCII 文字の並びを単語とする。
+     `matchfuzzypos()` を行全体に当てると、離れた文字を拾ってしまうので
+     既定はこちら。切り出しのパターンは内部の定数で、MVP では設定にしない。
+     設定にするなら `'iskeyword'` と同じくバッファごとの値であるべきなので、
+     必要になったときに改めて考える。
+   - `'line'`: 1 行 1 項目。kasane のように一致範囲を正しく返すエンジン
+     向け。一致した文字の並びの先頭が、それぞれジャンプ先になる。
+6. 項目は `#{text, ...}` の辞書。エンジンが読むのは `text` だけ。
 
 ### 5.2 入力ループ
 
@@ -176,205 +228,143 @@ Lua 側は opts を Vim script の `goda_anymotion#jump()` に渡すだけ。Lua
 
 | 入力 | 動作 |
 |---|---|
-| 小文字・数字・記号・空白 | クエリに追加して再照合 |
-| ラベルの大文字 | その候補へ移動 |
-| ラベルにない大文字 | 無視(ベルを鳴らす) |
-| `<BS>` / `<C-h>` | クエリを 1 文字戻す |
-| `<C-w>` | クエリを空にする |
-| `<CR>` | 先頭(最もよい)候補へ移動 |
-| `<Esc>` / `<C-c>` / `<C-[>` | 取り消し |
+| 小文字・数字・記号・空白 | クエリに足して照合し直す |
+| 表示中のラベルの大文字 | その位置へ移動して終わる |
+| 表示されていない大文字 | 無視する (ベルは鳴らさない) |
+| `<BS>` / `<C-h>` | クエリを 1 文字消す |
+| `<C-w>` / `<C-u>` | クエリを空にする |
+| `<CR>` | 先頭 (最もよい) 候補へ移動する |
+| `<Esc>` / `<C-c>` | 取り消す |
+| その他の特殊キーと制御文字 | 無視する |
 
-ループ全体を `try ... finally` で包み、例外(`<C-c>` による Interrupt を
-含む)でも必ず描画を消してプロンプトを片付ける。
+- 照合は大文字小文字を区別しない。クエリに大文字は入らない。
+- 照合はクエリが 1 文字以上のときに行う。
+- `<C-c>` の割り込みも含め、どの終わり方でも描画を消し、プロンプトを
+  片付ける。
+- `'langmap'`、`'keymap'`、IME はループの中では効かない。日本語は
+  ローマ字で打ち、エンジン (kasane) に読ませる前提にする。
 
-### 5.3 ラベル付け
+### 5.3 並べ方とラベル
 
-- ラベルの順番は `sort` に従う。`'score'` ではエンジンのスコア順、同点なら
-  カーソルからの距離(現在のウィンドウ優先、次に画面上の距離)。
-- **クエリが伸びてもラベルを付け替えない。** 前回と同じ候補がまだ残って
-  いれば同じラベルを保つ(flash.nvim の挙動)。見ている途中でラベルが
-  入れ替わると押し間違いが起きるため。
-- **ラベルは常に 1 文字。** 候補がラベル数を超えたら、並び順の上位から
-  ラベル数までに絞り、残りは表示しない(決定)。クエリを打ち足して
-  絞り込めば、隠れていた候補が上位に入ってくる。2 文字ラベルは使わない。
+- 候補はエンジンのスコア順に並べる。同点なら、カーソルからの画面上の
+  距離が近い順にする (現在のウィンドウを優先)。
+- 上位からラベルの数だけを残し、それぞれに 1 文字のラベルを付ける。
+  残りは表示しない。クエリを打ち足せば、隠れていた候補が上位に入る。
+- クエリが伸びても、残っている候補のラベルは変えない (flash.nvim と同じ)。
+  見ている途中でラベルが入れ替わると押し間違えるため。
 
-### 5.4 大文字とクエリの衝突
+### 5.4 描画
 
-この操作体系の要は「クエリは小文字、選択は大文字」で入力の役割が分かれて
-いることにある。flash.nvim のように「次に打たれそうな文字をラベルから
-除く」処理が要らない。その代わりに次の制約がある。
+- 暗くする背景と一致箇所は、`matchadd()` と `matchaddpos()` の
+  `{window}` 指定で描く。ウィンドウごとに描けて、Vim と Neovim で同じ
+  コードになる。
+- ラベル
+  - Neovim では overlay の extmark で描く。同じバッファが 2 つの
+    ウィンドウに表示されていると、extmark は両方に出てしまう。そこで、
+    ウィンドウごとの名前空間を `nvim__ns_set()` でそのウィンドウに
+    限定する。`nvim__` で始まる非公開 (実験的) API なので、これがない
+    バージョンでは描画せずにエラーにする。要求バージョンは 7 章。
+  - Vim には文字に重ねる仮想テキストがないので、`screenpos()` の位置に
+    小さな popup を置く。popup は使い回す。
+- 幅 2 の文字の上に 1 文字のラベルを重ねるときは、空白を足して幅を
+  合わせる。
 
-- クエリに大文字を入れられない。照合は常に大文字小文字を区別しない
-  (smartcase は使えない)。`matchfuzzypos()` は元々区別しない。
-  kasane には小文字化したクエリを渡す。
-- `labels` に小文字や数字を入れることは禁止する(setup 時にエラー)。
-- ラベル用の前置キーは用意しない(決定)。小文字で絞り大文字で選ぶ設計
-  そのものが役割の切り替えなので、前置キーは要らない。
-- 候補が 1 つになっても自動では移動しない(決定)。打ち続けた文字が
-  通常モードのコマンドとして漏れる事故を避けるため。`<CR>` か
-  ラベルで移動する。
+### 5.5 画面に見えない位置
 
-### 5.5 描画
+- 閉じた折り畳みの中は候補にしない。
+- `'nowrap'` で横にスクロールして画面の外に出た位置と、`'display'` の
+  `lastline` で省略された末尾は、`screenpos()` が 0 を返すので除く。
+- `conceallevel` が 0 でないウィンドウでは、隠れた文字にあるジャンプ先を
+  `synconcealed()` で除く。Treesitter による conceal は後回し。
+- 位置の単位: エンジンの一致位置は文字インデックス。コアは描画と
+  ジャンプの直前に `byteidx()` でバイト位置に直す。
 
-ハイライトグループ(すべて `default link` で定義し、`ColorScheme` で
-定義し直す):
+### 5.6 移動と jumplist
 
-| グループ | 既定のリンク先 | 用途 |
-|---|---|---|
-| `GodaAnymotionBackdrop` | `Comment` | 対象範囲を暗くする |
-| `GodaAnymotionMatch` | `Search` | 一致した文字 |
-| `GodaAnymotionLabel` | `IncSearch` 相当 | 1 文字目のラベル |
-| `GodaAnymotionPrompt` | `Question` | プロンプト |
+1. `win_gotoid()` で移り、その結果を確かめる。ジャンプの途中で
+   タイマーなどが対象のウィンドウを閉じていたら、エラーにして移動しない。
+2. 移った先のウィンドウで、位置が今と違えば `normal! m'` を実行する。
+   `/`、`G`、`%` と同じく常に jumplist に積み、無効にする設定は設けない。
+   なお `keepjumps call goda_anymotion#jump()` は効かない。`:keepjumps` は
+   呼ばれた関数の中と `win_execute()` には及ばないことを確かめた。
+3. `cursor()` で動く。
+4. 戻り方: 同じウィンドウの中なら `''` か `<C-o>`。別のウィンドウへ
+   移ったなら `<C-w>p` で元のウィンドウに戻る。移った先の `<C-o>` では、
+   そのウィンドウのジャンプ前の位置に戻る。
 
-- **Neovim**: 名前空間を 1 つ作り、ラベルは `virt_text_pos = 'overlay'` の
-  extmark、一致箇所とバックドロップは `hl_group` の extmark で描く。
-  閉じるときは `nvim_buf_clear_namespace()`。
-- **Vim**: 一致箇所とバックドロップは `prop_add()` のテキストプロパティ
-  (または `matchaddpos()` をウィンドウごと)。ラベルは文字に重ねる手段が
-  テキストプロパティに無いので、`screenpos()` で画面位置を求めて小さな
-  `popup_create()` を置く。ラベル数だけ popup を作るので、popup は使い回す
-  プールにする。
-- 描画は 1 キーごとに差分で更新し、最後に 1 回だけ `redraw` する。
+## 6. エンジン
 
-### 5.6 マルチバイト・表示幅・折り畳み・conceal
+### 6.1 関数エンジン
 
-- **位置の単位は `matchfuzzypos()` に合わせる(決定)。** エンジンが返す
-  一致位置は項目テキスト内の 0 始まりの**文字インデックス**。kasane の
-  ようにバイトで返すエンジンは、ラップする側(kasane アダプタ)で文字
-  インデックスに直す。コアは描画とジャンプの直前に `byteidx()` で
-  バッファのバイト列に直す。
-- **全角文字にラベルを重ねる。** 幅 2 の文字の上に 1 文字のラベルを
-  overlay すると半分だけ残るので、ラベルの後ろに空白を足して幅を合わせる
-  (`strdisplaywidth()` で判定)。タブも同様に表示幅で扱う。
-- **wrap された行**: Vim の popup 位置は `screenpos()` が折り返しを考慮して
-  くれる。画面に出ていない部分 (`'display'` の `lastline` で省略された
-  末尾など) は `screenpos()` が 0 を返すので候補から除く。
-- **折り畳み**: 閉じた折り畳みの中は見えないので候補にしない。折り畳みの
-  先頭行(表示されている要約行)を対象にするかは、要約テキストが実際の
-  行と違うので MVP では対象外。
-- **conceal**: `conceallevel` で隠された文字も照合の対象になってしまい、
-  ラベル位置もずれる。MVP では隠れた文字にあるジャンプ先を `synconcealed()`
-  で弾くだけにし(Treesitter の conceal は Neovim の extmark を調べる必要が
-  あるので後回し)、照合テキストからは除かない。Markdown のリンクなどで
-  違和感が出るかは試して決める。
-- **仮想テキスト**(inlay hint 等): Neovim の overlay extmark はバイト位置に
-  付くので影響しない。Vim の `screenpos()` が仮想テキストを考慮するかは
-  実装時に確かめる。
-
-### 5.7 移動 (jump)
-
-1. `jumplist` が真なら、移動先のウィンドウで `normal! m'` を実行してから
-   動く(jumplist はウィンドウごとなので、移動先で `<C-o>` を押すと元の
-   位置に戻れる)。元のウィンドウには `<C-w>p` で戻れる。
-2. `win_gotoid(winid)` → `cursor(lnum, col)`。
-3. 移動先が閉じた折り畳みに入らないことは 5.6 で保証済み。`'scrolloff'` で
-   画面が動くことはあるが、元々見えていた位置なので許容する。
-4. `User GodaAnymotionJumpPost` の autocmd を発火する(後の拡張点)。
-
-ウィンドウを越える移動は通常モードでしか成り立たない。オペレータ待ちや
-ビジュアルモードを足すときは `windows: 'current'` に強制する。
-
-## 6. エンジンインターフェース
-
-### 6.1 共通の形: `matchfuzzypos()` と同じ(決定)
-
-エンジンの `match` は `matchfuzzypos({list}, {str}, #{key: 'text'})` と
-同じ引数と戻り値を持つ。
+エンジンは `matchfuzzypos()` と全く同じ形の関数。
 
 ```
-match(items, query, ctx) -> [matched, positions, scores]
-
-items     : list<dict>         各要素は少なくとも {text: string} を持つ (5.1)
-query     : string             小文字化済みのクエリ
-ctx       : dict               {unit, session, opts}
-matched   : list<dict>         一致した items の要素 (同じ辞書をそのまま返す)
-positions : list<list<number>> 各 matched の一致位置。text 内の 0 始まりの
-                               文字インデックス
-scores    : list<number>       大きいほどよい
+Engine(items, query, #{key: 'text'}) -> [matched, positions, scores]
 ```
 
-- 3 つのリストは同じ長さで同じ順番。順番そのものは問わない(コアが
-  `scores` で並べ直す)。
-- `matched` の要素は `items` の辞書そのもの(コピーしない)。コアは辞書に
-  入れておいた `idx` で元の候補を引く。
-- `unit: 'word'` ではジャンプ先は項目の先頭で、`positions` はハイライト
-  だけに使う。`unit: 'line'` では `positions` の**連続した文字の並びの
-  先頭それぞれ**がジャンプ先になる。
-- エンジン辞書は次のキーを持つ。`match` 以外は省略できる。
+| 名前 | 中身 |
+|---|---|
+| `items` | `text` を持つ辞書の List |
+| `query` | 小文字のクエリ |
+| 第 3 引数 | 常に `#{key: 'text'}`。それ以外のキーは入れない |
+| `matched` | 一致した `items` の要素。同じ辞書をそのまま返す |
+| `positions` | 各要素の `text` の中で一致した位置。0 始まりの文字インデックス |
+| `scores` | 大きいほどよい |
 
-```vim
-#{
-  \ match: Funcref(items, query, ctx) -> [matched, positions, scores],
-  \ begin: Funcref(items, ctx) -> any,   " 候補が決まった時に 1 回
-  \ end:   Funcref(ctx),                 " ジャンプ終了時に 1 回
-  \ unit:  'word',                       " 既定の unit
-  \ }
-```
+- 3 つの List は同じ長さで、同じ順番に並ぶ。並び順そのものは問わない。
+  コアが並べ直す。
+- 第 3 引数に自分の情報を混ぜると、`matchfuzzypos()` が将来その名前の
+  キーを読み始めたときに動きが変わる。また Lua の関数に Funcref を含む
+  辞書を渡すことにもなる。だから `#{key: 'text'}` だけを渡す。
+- 既定値は `function('matchfuzzypos')`。変換なしでそのまま使える。
+- `engine` の値が関数名の文字列なら、`function()` で Funcref にする。
+- エンジンの登録の仕組みは作らない。関数は変数に入れておけば足りる。
 
-`begin` が値を返したら `ctx.session` に入れて以後の `match` に渡す。
-goda エンジンはこれでセッション ID を受け渡す。
+### 6.2 goda エンジン: `'goda:<name>'`
 
-### 6.2 既定: `function('matchfuzzypos')`
-
-エンジンの種類は「関数」と「goda」の 2 つだけにする(決定)。組み込み
-エンジンという種類は作らない。`matchfuzzypos()` は Vim の関数なので、
-関数エンジンの既定値として `function('matchfuzzypos')` をそのまま使う。
-
-そのためにコアは `ctx` に `key: 'text'` を入れて渡す。`matchfuzzypos()` は
-第 3 引数の辞書の `key` を読み、知らないキー (`unit` など) は無視するので、
-変換なしでエンジンになる。
-
-### 6.3 Vim script / Lua 関数
-
-利用者が書いた関数を `engine` に直接渡すか、
-`goda_anymotion#engine#register()` で名前を付けて登録する。Funcref は
-そのまま `match` とみなす。Lua 関数は Lua 側で表に登録し、
-`v:lua.require'goda_anymotion.engine'.call(name, ...)` の形で呼ぶ。
-
-用途の例: kensaku.vim (denops) を呼ぶ、`matchstrpos()` で正規表現を使う、など。
-
-### 6.4 goda エンジン: `goda:<name>`
-
-この形式だけ goda.vim が要る。
-
-**Vim 側**
-
-```vim
-let s:goda = goda#configured#new('anymotion', #{
-      \ version: 1, module: 'github.com/gw31415/goda-anymotion.vim'})
-```
-
-`goda:<name>` のエンジンは次の 3 つのリクエストを使う。
-
-| メソッド | 引数 | 戻り値 | 呼ぶ時 |
-|---|---|---|---|
-| `begin` | engine 名, items, opts | session ID | 候補を集めた直後に 1 回 |
-| `match` | session ID, query | matches | キー入力ごと |
-| `end` | session ID | なし | 終了時(`goda#notify`) |
-
-候補のテキストは `begin` で 1 回だけ送る。キーごとの往復はクエリと
-結果だけになる。
-
-**Go 側**(このリポジトリの Go パッケージ `anymotion`)
+利用者の設定モジュール (goda-cmp.vim と同じ形):
 
 ```go
-package anymotion
+package main
 
+import (
+	"github.com/Shougo/goda.vim/host"
+	gk "github.com/gw31415/goda-kasane"
+
+	"github.com/gw31415/goda-anymotion.vim/anymotion"
+	"github.com/gw31415/goda-anymotion.vim/engine/kasane"
+)
+
+func main() {
+	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
+		"kasane": kasane.New(gk.Options{
+			// Expander: gk.Migemo, Dictionary: "/path/to/dict",
+		}),
+	}))
+}
+```
+
+エンジンの設定は `main.go` だけに書く。Vim 側からエンジンへ設定を渡す
+道 (改訂 1 の `engine_opts`) は作らない。設定する場所が 2 つになるからだ。
+
+**Go の型**
+
+```go
 type Item struct {
 	Index int
 	Text  string
 }
 
-// Match は matchfuzzypos() の 1 要素に当たる。
+// Match は matchfuzzypos() の結果の 1 要素に当たる。
 type Match struct {
 	Index     int     // Item.Index
-	Positions []int   // Text 内の 0 始まりの文字(rune)インデックス
+	Positions []int   // Text の中の 0 始まりの文字 (rune) インデックス
 	Score     float64 // 大きいほどよい
 }
 
-// Engine は 1 回のジャンプごとに Session を作る。
 type Engine interface {
-	Begin(ctx context.Context, items []Item, opts map[string]any) (Session, error)
+	Unit() string // "word" か "line"。そのエンジンの既定の unit
+	Begin(ctx context.Context, items []Item, unit string) (Session, error)
 }
 
 type Session interface {
@@ -382,160 +372,140 @@ type Session interface {
 	Close() error
 }
 
-// Plugin は goda.vim のプラグイン "anymotion" を返す。
-func Plugin(engines map[string]Engine) sdk.Plugin
+func Plugin(engines map[string]Engine) sdk.Plugin // goda.vim のプラグイン "anymotion"
 ```
 
-**利用者の設定モジュール**(goda-cmp.vim と同じ形。`~/.vim/goda-anymotion/`
-か `stdpath('config')/goda-anymotion/`)
+**リクエスト** (プラグイン `anymotion`)
 
-```go
-package main
+| メソッド | 引数 | 戻り値 | 呼ぶとき |
+|---|---|---|---|
+| `unit` | engine | `'word'` か `'line'` | エンジンごとに 1 回。結果はキャッシュする |
+| `begin` | engine, texts, unit | なし | ジャンプごとに 1 回 |
+| `match` | engine, query | `[indexes, positions, scores]` | キー入力ごと |
 
-import (
-	"github.com/Shougo/goda.vim/host"
-	"github.com/gw31415/goda-anymotion.vim/anymotion"
-	"github.com/gw31415/goda-anymotion.vim/engine/kasane"
-)
+- ジャンプは入力ループの間ずっと画面を占有するので、同時に 1 つしか
+  起きない。そのためセッション ID は使わない。
+- `begin` は、そのエンジンの前のセッションを閉じてから新しく始める。
+  明示的な `end` は置かない。後始末は次の `begin` か、プラグインの
+  `Close` (バイナリの終了時) が行う。改訂 1 の `end` は通知だったので、
+  失敗したり届かなかったりすると、セッションが残り続けた。
+- `match` の戻り値は `matchfuzzypos()` の形に合わせて 3 つの List にする。
+  `indexes` は `begin` で送ったテキストの番号。Vim 側で `items` の辞書に
+  引き直す。
+- 改訂 1 の `status` は Vim 側から呼んでいなかったので削った。
+  `goda#configured#new()` には `status: v:false` を渡す。
+- 位置の変換はアダプタの責任。kasane アダプタは、kasane が返すバイト範囲を
+  ここで文字インデックスの列に直す。順位 (`Tier`、次に `Cost`。どちらも
+  小さいほどよい) は、符号を反転してスコアにする。
+- kasane アダプタは別の Go モジュール (`engine/kasane`) にする。本体の
+  `anymotion` パッケージを純 Go に保ち、cgo を必須にしないため。
 
-func main() {
-	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
-		"kasane": kasane.New(kasane.Options{
-			Dictionary: "/path/to/migemo-compact-dict",
-		}),
-	}))
-}
-```
+**goda エンジンの注意**
 
-```vim
-call goda_anymotion#setup(#{engine: 'goda:kasane'})
-```
+- 初回の自動ビルドは cgo を含むので時間がかかる。README では、
+  `hook_post_update` で `goda_anymotion#build()` を呼ぶ設定を勧める。
+- バイナリがない、起動に失敗した、タイムアウトした、のいずれでも、
+  4.5 のとおりエラーを表示して中止する。
 
-**kasane アダプタ** (`engine/kasane`)
-
-- `Begin`: 1 つの `kasane.Engine` を使い回し、セッションごとに
-  `Source.Replace(ReplaceAtomic, items)` で中身を入れ替える
-  (`Item.Key` は項目番号の文字列、フィールドは `"text"` 1 つ)。
-- `Match`: `Engine.Search(ctx, query)`。`ErrSuperseded` は空の結果として返す。
-  `Result.Highlights` のバイト範囲 `[Start, End)` を、ここで文字
-  (rune)インデックスの列に直して `Positions` にする。スコアは
-  `Tier` と `Cost` から作る(小さいほどよいので符号を反転する)。
-- `unit` の既定は `'line'`。kasane は一致範囲を返すので、行単位で渡すと
-  日本語の「単語」を切り出す正規表現が要らない。
-- `ResultLimit` は画面上の候補数より大きく取る(既定 50 では足りない)。
-- **別の Go モジュールにする** (`engine/kasane/go.mod`)。本体の
-  `anymotion` パッケージは純 Go に保ち、kasane を使わない利用者に cgo や
-  C コンパイラを要求しないため。
-
-**goda エンジン固有の注意**
-
-- 初回の自動ビルドは cgo 込みで時間がかかる。ジャンプを押した瞬間に
-  ビルドが走って固まらないよう、README では `hook_post_update` で
-  `goda_anymotion#build()` を呼ぶ設定を勧める。
-- バイナリが無い・起動に失敗した・タイムアウトした場合は、goda.vim の
-  エラーをそのまま出してジャンプを中止する。代替エンジンには切り替えない(決定)。
-- kasane の非対応プラットフォーム(Windows, Intel Mac)では kasane アダプタが
-  ビルドできない。設定モジュール側でビルドタグを分けるか、利用者が
-  その環境では goda エンジンを使わない。
-
-## 7. Vim / Neovim の差
+## 7. Vim / Neovim の差と要求バージョン
 
 | 項目 | Vim | Neovim |
 |---|---|---|
-| 最低バージョン | 9.1 (goda.vim と同じ) | 0.11 (同) |
-| ラベル | popup (使い回し) | overlay extmark |
-| ハイライト | テキストプロパティ / matchaddpos | extmark |
-| ウィンドウ除外 | popup は列挙されない | floating window を除く |
-| Lua API | なし | `require('goda_anymotion')` |
-| goda 通信 | JSON チャネル | msgpack-rpc |
+| 最低バージョン | 9.1 (goda.vim と同じ)、`+popupwin` と `+textprop` | 0.11 (goda.vim と同じ)。`nvim__ns_set()` が必要 |
+| ラベル | popup (使い回す) | overlay の extmark |
+| 背景と一致箇所 | `matchadd()` / `matchaddpos()` | 同左 |
+| 除外するウィンドウ | popup | floating window |
+| goda との通信 | JSON チャネル | msgpack-rpc |
 
-コアの Vim script は両方で同じものを動かす。`has('nvim')` の分岐は描画層と
-ウィンドウ列挙だけに閉じ込める。
+`has('nvim')` の分岐は、ラベルの描画とウィンドウの除外だけに閉じ込める。
 
-## 8. リポジトリ構成(予定)
+## 8. リポジトリ構成
 
 ```
-autoload/goda_anymotion.vim            jump(), setup(), 入力ループ
-autoload/goda_anymotion/collect.vim    候補の収集
-autoload/goda_anymotion/label.vim      ラベル付け
-autoload/goda_anymotion/engine.vim     エンジン登録
-autoload/goda_anymotion/engine/goda.vim  goda エンジン
-autoload/goda_anymotion/render/nvim.vim
-autoload/goda_anymotion/render/vim.vim
-lua/goda_anymotion.lua                 Neovim 用ラッパー
-doc/goda_anymotion.txt
-go.mod                                 module github.com/gw31415/goda-anymotion.vim
-anymotion/                             Go: Engine, Session, Plugin
-engine/kasane/                         Go: kasane アダプタ (別モジュール, cgo)
-config/                                設定モジュールのひな形
-test/                                  Vim と Neovim での e2e
-docs/design.md                         この文書
+autoload/goda_anymotion.vim                jump(), build()
+autoload/goda_anymotion/internal/*.vim     内部 (候補, ラベル, 描画, エンジン, goda)
+doc/goda_anymotion.txt                     ヘルプ (関数・変数・ハイライトにタグ)
+go.mod                                     module github.com/gw31415/goda-anymotion.vim
+anymotion/                                 Go: Engine, Session, Plugin
+engine/kasane/                             Go: kasane アダプタ (別モジュール, cgo)
+config/                                    設定モジュールのひな形 (別モジュール)
+test/                                      Vim と Neovim の e2e
+docs/design.md                             この文書
 ```
+
+`plugin/` と `lua/` は置かない。
 
 ## 9. テスト
 
-- Vim script 部分: Vim と Neovim をヘッドレスで起動し、`feedkeys()` で
+- Vim script 部分は、Vim と Neovim を擬似端末で起動し、`feedkeys()` で
   キーを送ってカーソル位置を確かめる。分割ウィンドウ、全角文字、
-  wrap、折り畳み、nowrap + 横スクロールを用意する。
-- Go 部分: `anymotion` は goda.vim の jsonl トランスポートで単体テスト。
-  kasane アダプタは goda-kasane のテストと同じく 3 プラットフォームの CI。
-- 性能: 縦分割 4 枚 × 60 行程度の画面で、1 キーあたりの照合と描画が
-  16 ms 以内を目安に測る(matchfuzzypos と goda:kasane の両方)。
+  折り畳み、`<Esc>`、`<BS>`、jumplist、ラベルの維持を扱う。
+  改訂 1 の実装で Vim 9.1 と Neovim 0.12 の両方で 11 件が通った。
+- Go の `anymotion` パッケージは、ハンドラを直接呼んで単体テストする。
+- kasane アダプタは、変換の単体テストと実際の kasane でのテストを持つ。
+- goda:kasane の e2e: バイナリをビルドし、`g:goda_anymotion#binary` で
+  指して、ローマ字でかなに飛べることを確かめる。
+- ヘルプは `:helptags` が通ることを確かめる。
 
-## 10. 追加で検討すべき点(「他に考慮事項は?」への回答)
+## 10. 決定事項と未決事項
 
-設計に反映済みのもの:
+### 10.1 決定済み
 
-1. **Vim/Neovim 両対応の描画差**: Vim には文字に重ねる仮想テキストが無いので
-   popup を使う(5.5)。
-2. **位置の単位**: `matchfuzzypos()` は文字単位、kasane はバイト単位。
-   インターフェースは `matchfuzzypos()` の形と文字単位に合わせ、kasane は
-   アダプタで変換する(決定。5.6, 6.1)。
-3. **全角文字・タブの表示幅**: ラベルの幅合わせ(5.6)。
-4. **折り畳み・conceal・nowrap の横スクロール・wrap の末尾省略**: 見えて
-   いない位置を候補から除く(5.1, 5.6)。
-5. **大文字ラベルとクエリの衝突**: クエリは大文字を含められず
-   smartcase 不可。ラベルは大文字のみに制限(5.4)。
-6. **ラベルの安定性**: クエリが伸びても同じ候補には同じラベル(5.3)。
-7. **ラベル不足**: 2 文字ラベルは使わず、上位の候補だけに絞る(決定。5.3)。
-8. **jumplist**: 移動先ウィンドウで `m'`(5.7)。
-9. **ハイライトの設定**: `default link` とカラースキーム変更への追従(5.5)。
-10. **goda エンジンの通信コスト**: kasane 自体は同じバイナリ内だが、エディタ
-    との 1 キー 1 往復は残る。候補は開始時に 1 回だけ送る(2 章, 6.4)。
-11. **goda が使えないとき**: 考慮しない。goda.vim を前提とする(決定。3 章)。
-12. **cgo を既定の利用者に押し付けない**: kasane アダプタは別モジュール(6.4)。
-13. **Migemo 辞書の置き場所**: 設定モジュールで辞書パスを渡す。辞書の
-    同梱・取得方法は別の作業で決める(このプロジェクトの次の作業)。
+1. Ex コマンド・`<Plug>`・`plugin/` を置かない。入口は autoload 関数だけ。
+2. 自動ジャンプしない。ラベルの前置キーを置かない。
+3. ラベルは 1 文字だけ。足りなければ上位の候補に絞る。
+4. エンジンは `matchfuzzypos()` と同じ形にする。位置は文字単位で、
+   変換はアダプタで行う。
+5. エンジンは関数と goda の 2 種類。既定は `function('matchfuzzypos')`。
+6. goda.vim を前提にする。代替は用意しない。
+7. 対象ウィンドウはウィンドウ ID の List (`winids`) で指定する。
+8. `setup()` を置かない。設定は `g:goda_anymotion#engine` と
+   `g:goda_anymotion#labels` の 2 つで、どちらも既定値がある。
 
-まだ決めていないもの(判断をお願いしたい、または実装しながら決めたい):
+### 10.2 未決 (実装しながら決める)
 
-14. **ドット繰り返し**: 今回のジャンプは移動だけなので `.` は関係ないが、
-    オペレータ待ちモードを足すときは `repeat.vim` 相当か
-    `'operatorfunc'` 経由の実装が要る。ウィンドウを越える移動は
-    オペレータと組み合わせられないので `windows: 'current'` 限定になる。
-15. **前回のクエリの再利用**: `<CR>` を空クエリで押したら前回のクエリで
-    始める、など(flash.nvim の continue に近い)。
-16. **IME と `'langmap'`**: `getcharstr()` のループ中は IME の変換も
-    `'langmap'` も効かない。日本語はローマ字で打ってエンジン(kasane)に
-    読ませる前提にする。この前提で困らないか。
-17. ~~Ex コマンドの有無~~ → **置かない。autoload 関数のみ**(決定)。
-18. ~~ラベルの前置キー~~ → **置かない**。小文字/大文字の設計で足りる(決定)。
-19. ~~自動ジャンプ~~ → **しない**。オプションも設けない(決定)。
-20. **プロンプトの表示**: コマンドラインに出すか、カーソル位置に
-    フローティングで出すか。`cmdheight=0` の Neovim ではコマンドラインが
-    見えない。
-21. **特殊なウィンドウ**: quickfix、help、端末、ファイラなどを対象に
-    含めるか(既定は含め、floating と端末実行中だけ除く案)。
-22. **巨大な画面での性能**: 縦長モニタで多数分割した場合の候補数。
-    `matchfuzzypos()` は数千項目なら問題ない見込みだが、goda では `begin` の
-    転送量が増える。
+1. プロンプトをコマンドラインに出すか、カーソル付近に浮かべるか。
+   Neovim の `cmdheight=0` ではコマンドラインが見えない。
+2. 巨大な画面での性能。縦長のモニタで多数分割した場合の候補数と、
+   goda の `begin` で送る量。1 キーあたり 16 ms 以内を目安に測る。
+3. conceal を照合のテキストからも除くか (5.5)。
 
-## 11. 実装の順番(案)
+### 10.3 オペレータ待ちとビジュアル (MVP の外)
 
-1. collect + matchfuzzypos + Neovim 描画 + 入力ループ(現在のウィンドウ)
-2. 全ウィンドウ対応と jump、jumplist
-3. Vim の popup 描画
-4. ラベルの安定化
-5. Go の `anymotion` パッケージと goda エンジン
-6. kasane アダプタ(別モジュール)と設定モジュールのひな形
-7. ドキュメントと e2e テスト
+`<Cmd>` のマッピングから呼べば、ビジュアルモードでは選択範囲が伸び、
+オペレータ待ちモードでは文字単位で排他的なモーションになる。これは
+Vim の標準の仕組みでそうなるので、特別な実装は要らない。ただし、
+ウィンドウを越える移動はどちらのモードとも組み合わせられない。
+
+MVP では `nnoremap` だけをサポートする。対応するときは次のようにする。
+
+- 通常モード以外では `winids` の既定を `[win_getid()]` にする。
+- 他のウィンドウを指定されたら例外を投げる。
+- `.` で繰り返すとクエリを聞き直すこと、`v:count` は使わないことを
+  ヘルプに書く。
+
+## 11. 改訂 2 で変えた点 (敵対的レビューの結果)
+
+| 改訂 1 | 改訂 2 | 理由 |
+|---|---|---|
+| `windows: 'visible' \| 'current'` | `winids` (ウィンドウ ID の List) | 利用者の指摘。ID のほうが一般的で、組み合わせられる |
+| `goda_anymotion#setup()` | `g:goda_anymotion#engine` / `#labels` | 利用者の指摘。Vim の設定はグローバル変数で持つ |
+| 9 個のオプション | 変数 2 つと引数 4 つ | `min_query`、`sort`、`prompt`、`jumplist`、`engine_opts`、`word_patterns` は設定である必要がなかった |
+| `jumplist` オプション | 常に `m'` を打つ | `/`、`G` と同じ扱いにした。`:keepjumps` は効かない |
+| 第 3 引数 `ctx` (`key` に加えて独自のキー) | `#{key: 'text'}` だけ | `matchfuzzypos()` と文字どおり同じ形にした |
+| エンジン辞書、`engine#register()`、名前での解決 | Funcref、関数名、`'goda:<name>'` | 「関数か goda か」という決定に合わせた |
+| goda エンジンの unit を Vim 側で固定 | Go の `Engine.Unit()` と `unit` リクエスト | unit はエンジン自身の性質なので |
+| セッション ID、`end` 通知、`status` | `begin` / `match` / `unit`、セッション ID なし | ジャンプは同時に 1 つ。通知は失敗するとセッションが残る。`status` は呼ばれていなかった |
+| 何でも例外を投げる | 引数の誤りは例外。実行中の失敗は ErrorMsg を出して 0 を返す | マッピングから呼ぶと E605 とスタックが出るので |
+| Lua ラッパー | なし | `vim.fn` で足りる。API が 2 つになるのを避けた |
+| `ColorScheme` の autocmd | ジャンプのたびに `default link` | autocmd がなくても毎回定義し直せば済む |
+| `GodaAnymotionPrompt` | `Question` を直接使う | `prompt` オプションと一緒に削った |
+| `User GodaAnymotionJumpPost` | なし | `jump()` は同期的で戻り値を返す |
+| 内部関数が公開の名前空間にある | `goda_anymotion#internal#...` | ヘルプに載るものだけを公開とする |
+| ベルを鳴らす (設計) / 何もしない (実装) | 鳴らさない | 設計と実装の食い違いをなくした |
+| `nvim__ns_set()` がなければ黙って続ける | なければエラーにする | ラベルが別のウィンドウにも出るのを防ぐため |
+
+レビューで挙がったが採らなかったもの:
+
+- オペレータ待ちとビジュアルへの対応を今すぐ入れる案。利用者が MVP の
+  範囲外としたので、方針だけを 10.3 に書いた。

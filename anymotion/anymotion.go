@@ -6,11 +6,11 @@
 //
 //	func main() {
 //		host.Main(anymotion.Plugin(map[string]anymotion.Engine{
-//			"kasane": kasane.New(gk.Options{}),
+//			"myengine": myengine.New(),
 //		}))
 //	}
 //
-// and the Vim script uses it with let g:goda_anymotion#engine = 'goda:kasane'.
+// and the Vim script uses it with let g:goda_anymotion#engine = 'goda:myengine'.
 package anymotion
 
 import (
@@ -28,7 +28,7 @@ import (
 // ScriptVersion goes with s:version of
 // autoload/goda_anymotion/internal/goda.vim: bump both when the requests
 // change.
-const ScriptVersion = 2
+const ScriptVersion = 4
 
 // Item is one item to match: a word or a line on the screen.
 type Item struct {
@@ -53,6 +53,14 @@ type Engine interface {
 	// jump says another: "word" (an item is a word) or "line" (a line).
 	Unit() string
 	Begin(ctx context.Context, items []Item, unit string) (Session, error)
+}
+
+// Configurable is an Engine that takes options from the editor:
+// g:goda_anymotion#engine_params (or {params} of goda_anymotion#jump()), a
+// Dictionary the plugin passes as it is. Configure is called before each
+// Begin; what the params mean, and which are valid, is up to the engine.
+type Configurable interface {
+	Configure(params map[string]any) error
 }
 
 // Session matches the queries typed during one jump, on the items given to
@@ -120,14 +128,17 @@ func (p *plugin) unit(ctx context.Context, h sdk.Host, params []any) (any, error
 	return u, nil
 }
 
-// begin(engine, texts, unit)
+// begin(engine, texts, unit [, opts]); opts: #{params: the engine's own}
 func (p *plugin) begin(ctx context.Context, h sdk.Host, params []any) (any, error) {
 	var (
 		name  string
 		texts []string
 		unit  string
+		opts  struct {
+			Params map[string]any `json:"params"`
+		}
 	)
-	if err := sdk.DecodeArgs(params, &name, &texts, &unit); err != nil {
+	if err := sdk.DecodeArgs(params, &name, &texts, &unit, sdk.Optional(&opts)); err != nil {
 		return nil, err
 	}
 	e, err := p.engine(name)
@@ -139,6 +150,15 @@ func (p *plugin) begin(ctx context.Context, h sdk.Host, params []any) (any, erro
 	if old, ok := p.sessions[name]; ok {
 		delete(p.sessions, name)
 		if err := old.Close(); err != nil {
+			return nil, fmt.Errorf("engine %q: %w", name, err)
+		}
+	}
+	if c, ok := e.(Configurable); ok {
+		ps := opts.Params
+		if ps == nil {
+			ps = map[string]any{}
+		}
+		if err := c.Configure(ps); err != nil {
 			return nil, fmt.Errorf("engine %q: %w", name, err)
 		}
 	}

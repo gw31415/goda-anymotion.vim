@@ -1,11 +1,12 @@
 " Internal: the engines goda:<name>, served by the plugin "anymotion" of the
 " binary built from g:goda_anymotion#config_dir. Requests:
 "   unit(engine) -> 'word' | 'line'
-"   begin(engine, texts, unit)       closes the previous session of engine
+"   begin(engine, texts, unit, opts) closes the previous session of engine;
+"                                    opts: #{params: the engine's own}
 "   match(engine, query) -> [indexes, positions, scores]
 
 " Bump with anymotion.ScriptVersion (Go) when the requests change.
-let s:version = 2
+let s:version = 4
 let s:goda = v:null
 let s:units = {}
 
@@ -46,7 +47,8 @@ endfunction
 
 function! s:begin(items, unit) dict abort
   call goda#request('anymotion', 'begin', self.name,
-        \ map(copy(a:items), 'v:val.text'), a:unit)
+        \ map(copy(a:items), 'v:val.text'), a:unit,
+        \ #{params: get(self, 'params', {})})
 endfunction
 
 function! s:match(items, query) dict abort

@@ -5,20 +5,15 @@ package main
 
 import (
 	"github.com/Shougo/goda.vim/host"
-	gk "github.com/gw31415/goda-kasane"
 
 	"github.com/gw31415/goda-anymotion.vim/anymotion"
-	"github.com/gw31415/goda-anymotion.vim/engine/kasane"
 )
 
 func main() {
 	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
-		// goda_anymotion#jump(#{engine: 'goda:kasane'})
-		"kasane": kasane.New(gk.Options{
-			// Romaji is read as kana without a dictionary. For kanji, give
-			// a Migemo compact dictionary:
-			//   Expander:   gk.Migemo,
-			//   Dictionary: "/path/to/migemo-compact-dict",
-		}),
+		// The engines of the binary, by name: "goda:<name>" in
+		// g:goda_anymotion#engine. For example:
+		//   "myengine": myengine.New(myengine.Options{}),
+		// and import the package of the engine.
 	}))
 }

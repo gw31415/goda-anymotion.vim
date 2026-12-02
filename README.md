@@ -85,6 +85,10 @@ Go と C コンパイラが要ります(Linux amd64/arm64、macOS arm64)。
    	host.Main(anymotion.Plugin(map[string]anymotion.Engine{
    		"kasane": kasane.New(gk.Options{
    			ReadingDictionary: "/home/you/.local/share/lindera-ipadic",
+   			// ローマ字表を変えるとき (例: ca → か)
+   			RomajiRules: []gk.RomajiRule{
+   				{Op: gk.RomajiReplace, Key: "ca", Kana: []string{"か"}},
+   			},
    		}),
    	}))
    }
@@ -102,8 +106,10 @@ Go と C コンパイラが要ります(Linux amd64/arm64、macOS arm64)。
 
 kasane の設定は
 [kasane の Go バインディングの README](https://github.com/gw31415/kasane/tree/main/go)
-にあります。ローマ字表を変えるときは `g:goda_anymotion#engine_params` に
-`#{romaji: {'ca': 'か'}}` のように渡します。
+にあります。ローマ字表もここで `RomajiRules` に書きます。表を JSON などの
+別ファイルに置き、`main.go` が起動時に読むようにすれば、表を変えてもビルドし直さずに
+済みます。Vim script から一時的に変えたいときだけ `g:goda_anymotion#engine_params` に
+`#{romaji: {'ca': 'か'}}` のように渡せます (`RomajiRules` の後に足されます)。
 
 </details>
 

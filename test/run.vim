@@ -1,4 +1,4 @@
-" e2e tests: run in a real Vim or Neovim with a screen (see test/run.py).
+" e2e tests: run in a real Vim or Neovim with a screen (go test ./test).
 " Writes the failures to $GODA_ANYMOTION_RESULT and quits.
 set nocompatible
 let s:root = expand('<sfile>:p:h:h')

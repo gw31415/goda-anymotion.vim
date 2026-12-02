@@ -2,7 +2,7 @@
 
 Jump to any word on the screen by typing a few letters of it, then its label.
 
-![demo](docs/demo.gif)
+![demo](demo/demo.gif)
 
 - Every window of the tab page, floating windows included
 - Pluggable matcher: `matchfuzzypos()` by default, or a Go engine linked into
@@ -110,9 +110,10 @@ kasane の設定は
 ## Documentation
 
 [`:help goda_anymotion`](doc/goda_anymotion.txt): the options, the engines
-and their params, the highlights. [docs/design.md](docs/design.md) has the
-design notes (in Japanese), [docs/testing.md](docs/testing.md) how to run
-the tests.
+and their params, the highlights.
+
+The tests: `go test ./...` (`./test` runs Vim and Neovim, the ones installed,
+in a pseudo terminal; `engines/kasane` needs cgo).
 
 ## Inspiration
 

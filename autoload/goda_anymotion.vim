@@ -1,6 +1,6 @@
 " goda-anymotion.vim: jump anywhere on the screen.
 " The public functions are goda_anymotion#jump() and goda_anymotion#build();
-" the settings are g:goda_anymotion#engine and g:goda_anymotion#labels.
+" the settings are g:goda_anymotion#engine, #labels and #engine_params.
 " Everything under goda_anymotion#internal# is internal.
 
 let s:default_labels = 'ASDFGHJKLQWERTYUIOPZXCVBNM'

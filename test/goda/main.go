@@ -1,4 +1,4 @@
-// A binary of goda-anymotion.vim for the tests (test/run.py): the engine
+// A binary of goda-anymotion.vim for the tests (go test ./test): the engine
 // "substr", in pure Go, matches every occurrence of the query in a line,
 // ignoring case. Its params: #{replace: {from: to, ...}} rewrites the query
 // first (the longest "from" first).

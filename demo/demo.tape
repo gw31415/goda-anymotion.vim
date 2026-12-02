@@ -1,9 +1,9 @@
-# The demo GIF of the README: vhs docs/demo.tape (from the root of the
+# The demo GIF of the README: vhs demo/demo.tape (from the root of the
 # repository), with ttyd and HackGen Console NF installed. Set the paths of
-# docs/demo/init.lua in docs/demo/env.sh (see env.sh.example): onedark.nvim,
+# demo/init.lua in demo/env.sh (see env.sh.example): onedark.nvim,
 # goda.vim, this repository, and a configuration module with the engine
 # kasane and its binary.
-Output docs/demo.gif
+Output demo/demo.gif
 
 Set Shell "bash"
 Set FontFamily "HackGen Console NF"
@@ -15,8 +15,8 @@ Set Theme "OneDark"
 Set TypingSpeed 120ms
 
 Hide
-Type "source docs/demo/env.sh && clear" Enter
-Type "nvim -u docs/demo/init.lua docs/demo/sample.md" Enter
+Type "source demo/env.sh && clear" Enter
+Type "nvim -u demo/init.lua demo/sample.md" Enter
 Sleep 2s
 Show
 

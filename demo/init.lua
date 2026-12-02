@@ -1,5 +1,5 @@
--- The Neovim of docs/demo.tape: onedark.nvim, goda.vim, this plugin and the
--- engine kasane. The paths come from the environment (see docs/demo.tape).
+-- The Neovim of demo/demo.tape: onedark.nvim, goda.vim, this plugin and the
+-- engine kasane. The paths come from the environment (see demo/demo.tape).
 vim.opt.runtimepath:prepend(vim.env.DEMO_ONEDARK)
 vim.opt.runtimepath:prepend(vim.env.DEMO_GODA)
 vim.opt.runtimepath:prepend(vim.env.DEMO_ANYMOTION)

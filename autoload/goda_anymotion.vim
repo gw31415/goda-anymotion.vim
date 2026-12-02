@@ -151,12 +151,13 @@ endfunction
 " The default highlights, from the color scheme (defined at each jump, as a
 " color scheme clears them):
 " - GodaAnymotionBackdrop: the text made faint, keeping its colors (the
-"   "dim" attribute of Neovim; NonText in Vim, which has none).
+"   "dim" attribute of Neovim 0.12+; NonText in Vim and older Neovim, which
+"   have none).
 " - GodaAnymotionMatch: a background that stands out a little, Visual (not
 "   CursorLine: the line of the cursor has it already).
 " - GodaAnymotionLabel: the primary color of the scheme (Function) in bold.
 function! s:highlight() abort
-  if has('nvim')
+  if has('nvim-0.12')
     highlight default GodaAnymotionBackdrop cterm=dim gui=dim
   else
     highlight default link GodaAnymotionBackdrop NonText

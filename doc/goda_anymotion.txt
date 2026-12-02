@@ -288,8 +288,9 @@ color scheme or your vimrc can change them.
 
 GodaAnymotionBackdrop				*hl-GodaAnymotionBackdrop*
 		The windows searched: the text made faint, in its own colors.
-		Default: the attribute "dim" (Neovim; the UI must draw it, as
-		the TUI does), links to NonText (Vim, which has no "dim").
+		Default: the attribute "dim" (Neovim 0.12 or newer; the UI must
+		draw it, as the TUI does), links to NonText (Vim and older
+		Neovim, which have no "dim").
 GodaAnymotionMatch				*hl-GodaAnymotionMatch*
 		The characters matched: a background that stands out a
 		little. Default: links to Visual.

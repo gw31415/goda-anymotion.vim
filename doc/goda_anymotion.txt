@@ -73,7 +73,10 @@ a platform) is up to the engine.
 The plugin can be loaded lazily, on its mapping: the binary is built by the
 first jump, when the plugin is on 'runtimepath', where goda.vim finds its Go
 code (|g:goda#workspace|; the packages of 'packpath' are found before they
-are loaded too).
+are loaded too). A plugin manager that keeps its plugins apart or keeps
+their old versions (in 'packpath' too) may have it found in the wrong place,
+or not at all, before it is loaded: set |g:goda#workspace| to the directories
+of the plugins installed, else it is built with the versions of go.mod.
 
 ==============================================================================
 USAGE						*goda_anymotion-usage*
